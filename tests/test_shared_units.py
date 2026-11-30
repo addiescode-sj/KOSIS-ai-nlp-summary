@@ -135,5 +135,6 @@ def test_old_names_are_the_same_objects():
     assert normalize.meta_unit is normalize._meta_unit
     # D-u (b): the two sets stay different; the loader's is the smaller one (the docs say 27 for normalize's set; the
     # literal holds 26 distinct units).
-    assert len(units.INFER_KNOWN_UNITS) == 16 and len(units.RESOLVE_KNOWN_UNITS) == 26
+    # T3-73 added three rate units of the fertility tables and 만달러 (26 -> 30)
+    assert len(units.INFER_KNOWN_UNITS) == 16 and len(units.RESOLVE_KNOWN_UNITS) == 30
     assert units.INFER_KNOWN_UNITS < units.RESOLVE_KNOWN_UNITS

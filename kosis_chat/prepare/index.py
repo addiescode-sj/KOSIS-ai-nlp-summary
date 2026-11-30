@@ -225,6 +225,53 @@ def cell_measure(table: TableInput, cell: Cell) -> tuple[str | None, str | None]
     return _measure(table.meta.tbl_id, given, cell.item, labels)
 
 
+def answer_measure(table: TableInput, cell: Cell) -> tuple[str | None, str | None]:
+    """(unit, measure_kind) of a cell as an answer states it (T3-73). cell_measure first; when it finds no unit, a
+    per-item unit for tables whose metadata joins units with a comma (units.TABLE_UNIT_OVERRIDES), else the table's
+    metadata unit, only for a cell whose unit column holds text that is not a unit ('6세이상', '월세없음') and only
+    when the table passes the T1-05 check (_table_meta_unit). Never the unit column text itself: before T3-73 the
+    engine fell back to it and answered '12,866명 가임여자 1명당 명'. A cell with an empty unit column is unchanged."""
+    unit, kind = cell_measure(table, cell)
+    if unit is not None:
+        return unit, kind
+    tbl_id = table.meta.tbl_id
+    filled = units.TABLE_UNIT_OVERRIDES.get((tbl_id, cell.item))
+    labels = [label for name, label in cell.dims.items() if not _scenario(name)]
+    fake = cell.unit_source == "given" and bool(cell.unit.strip()) and units.known_unit(cell.unit) is None
+    if filled is None and fake and not any(units.NOT_COUNT.search(n or "") for n in (cell.item, *labels)):
+        filled = table.caches.get(_META_CACHE, lambda: _table_meta_unit(table))
+    if filled is None:
+        return None, kind
+    return filled, units.measure_kind(tbl_id, filled, cell.item, labels)
+
+
+_META_CACHE = "t373_meta_unit"
+
+
+def _table_meta_unit(table: TableInput) -> str | None:
+    """The table metadata unit (unitNmKor) when it is a known unit and no cell of the table resolves to another unit
+    (normalize.normalize's table check, T1-05): a table that mixes units cannot lend one to the cells that have none."""
+    meta = units.known_unit(_metadata_unit(table.meta.tbl_id))
+    if meta is None:
+        return None
+    resolved = {u for found in index_of(table).measures.values() for u, _ in found if u}
+    return meta if not resolved - {meta} else None
+
+
+# ponytail: one small file read per table id (a pure function of the id), bounded; the table object is not the key.
+@lru_cache(maxsize=4096)
+def _metadata_unit(tbl_id: str) -> str | None:
+    """unitNmKor of data/table_metadata/<org>_<tbl_id>.json; None when there is no such file (a test table)."""
+    import json
+
+    from kosis_ai import paths
+
+    found = sorted((paths.data_dir() / "table_metadata").glob(f"*_{tbl_id}.json"))
+    if len(found) != 1:
+        return None
+    return json.loads(found[0].read_text(encoding="utf-8")).get("unitNmKor")
+
+
 # ponytail: a pure function of a category name, bounded (a table has a few names); not per table.
 @lru_cache(maxsize=1024)
 def _scenario(name: str) -> bool:

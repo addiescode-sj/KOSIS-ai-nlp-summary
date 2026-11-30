@@ -7,7 +7,7 @@ Three entry points, each keeping the rules and the source values it had before t
   from INFER_KNOWN_UNITS (16) or ending in 당, loose (any length), item name first ("item_name", "dim_label"); else an
   override; else UNKNOWN_UNIT ("unknown"). Every TableInput cell's unit comes from here.
 - resolve_unit(unit, item_name, dim_labels, meta_unit=None) -> (unit | None, source): the T1-05 normalize rule (was
-  src/kosis_ai/normalize.py). Known units only (RESOLVE_KNOWN_UNITS, 26, or ending in 당 up to
+  src/kosis_ai/normalize.py). Known units only (RESOLVE_KNOWN_UNITS, 30 since T3-73, or ending in 당 up to
   12 characters), also
   for the unit column ("unit_column"); then parentheses ("parentheses"), overrides ("override"), the table's meta
   unit when no name is a rate ("meta"), else (None, "unknown"). measure_kind reads its result.
@@ -77,7 +77,14 @@ def infer_unit(unit: str | None, item: str, dim_labels: list[str]) -> tuple[str,
 RESOLVE_KNOWN_UNITS = {
     "명", "건", "가구", "호", "개", "세", "년", "%", "천명", "원", "천원", "만원", "십만원", "백만원", "명/㎢", "㎢", "㎡",
     "배", "쌍", "점", "개사", "세대", "평", "척", "대", "여자백명당남자수",
+    # T3-73: rate units that end in 명, not in 당 (fertility tables 101_DT_1B81A17/21/22/23)
+    "가임여자 1명당 명", "해당 연령 여자인구 1천 명당 명", "해당연령 여자인구 1천명당 명",
+    # T3-73: a currency unit only 358_DT_358005_008 uses; the engine used to state it from the unit column as it is
+    "만달러",
 }  # fmt: skip
+# T3-73: unit column spellings of a known unit (101_DT_1B26009 writes 건수 for 건). A unit column alias only: an item
+# name with 건수 in it ('출생건수') is not a unit, so this is not in RESOLVE_UNIT_OVERRIDES.
+UNIT_ALIASES = {"건수": "건"}
 # Names with no unit anywhere in the data; checked after the unit column and parentheses.
 RESOLVE_UNIT_OVERRIDES = {"합계출산율": "명", "기대수명": "년"}
 # Items that are rates, averages or indexes must not inherit a count unit from the table metadata.
@@ -92,17 +99,27 @@ KIND_KEYWORDS: list[tuple[re.Pattern, MeasureKind]] = [
     (re.compile(r"건수|출생아수|사망자수|이동자|전입|전출|혼인|이혼|출생|사망"), "count_flow"),
     (re.compile(r"인구|가구|세대|주택|인원"), "count_stock"),
 ]
-RATIO_UNITS = {"%", "명/㎢", "배", "여자백명당남자수"}
+RATIO_UNITS = {"%", "명/㎢", "배", "여자백명당남자수", "가임여자 1명당 명", "해당 연령 여자인구 1천 명당 명", "해당연령 여자인구 1천명당 명"}
 STOCK_UNITS = {"명", "가구", "호", "세대", "개", "개사", "천명"}
 FLOW_UNITS = {"건", "쌍"}
 # Per table or item fixes for the keyword rules: {(tbl_id, item_name or dim label): kind}.
 MEASURE_OVERRIDES: dict[tuple[str, str], MeasureKind] = {}
+# T3-73: the unit of an item whose table metadata joins one unit per item with a comma ('명, 가임여자 1명당 명') and
+# whose unit column holds that joined text for every item. {(tbl_id, item_name): unit}, from the metadata text.
+# Items the names already resolve (합계출산율 -> 명) are not listed; 101_DT_1B8000G's rates (일반혼인율) are not in
+# its '명, 건' and stay unknown.
+_AGE_RATE = "해당 연령 여자인구 1천 명당 명"
+_AGE_ITEMS = ("모의 연령별출산율:15-19세", "20-24세", "25-29세", "30-34세", "35-39세", "40-44세", "45-49세")
+TABLE_UNIT_OVERRIDES: dict[tuple[str, str], str] = {
+    ("DT_1B81A23", "출생아수"): "명",
+    **{(tbl, item): _AGE_RATE for tbl in ("DT_1B81A21", "DT_1B81A17") for item in _AGE_ITEMS},
+}
 
 
 def known_unit(unit: str | None) -> str | None:
     if not isinstance(unit, str):  # None or NaN from pandas
         return None
-    text = unit.strip()
+    text = UNIT_ALIASES.get(unit.strip(), unit.strip())
     return text if text in RESOLVE_KNOWN_UNITS or (text.endswith("당") and len(text) <= 12) else None
 
 

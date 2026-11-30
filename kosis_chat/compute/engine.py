@@ -18,11 +18,11 @@ from typing import TYPE_CHECKING
 from kosis_chat.compute.build import Built, Pattern
 from kosis_chat.data.preprocessing import clean_cell
 from kosis_chat.data.schema import Cell, TableInput
-from kosis_chat.prepare.index import index_of
+from kosis_chat.prepare.index import answer_measure, index_of
 from kosis_chat.prepare.store import MemoryStore, dim_key, store_of
 from kosis_chat.shared.numbers import display_value  # T1-28 S2b: was data.serializer (B0); re-exported there
 from kosis_chat.judge import messages
-from kosis_chat.judge.question import COUNT_KINDS, cell_measure
+from kosis_chat.judge.question import COUNT_KINDS
 
 from kosis_ai.schemas import Fact, RefusalReason, StatResult  # isort: skip  (question.py puts src/ on the path)
 from kosis_chat.compute.schemas import Computed, TermResult  # isort: skip  # re-export: moved in T1-28 S1b
@@ -72,8 +72,7 @@ def _read(table: TableInput, ref: str, found: Mapping[str, Cell] | None = None) 
         raise CalcRefused("class_mismatch", messages.refusal_message("class_mismatch", what=ref))
     if cell.value_flag is None:
         cell = clean_cell(cell)
-    unit, kind = cell_measure(table, cell)
-    unit = unit or (cell.unit if cell.unit_source != "unknown" else None) or None
+    unit, kind = answer_measure(table, cell)  # T3-73: never the unit column text as it is
     decimals = _DECIMALS.search(display_value(cell.value_raw))
     return _Read(cell, cell.value, unit, kind, len(decimals.group(1)) if decimals else 0, _item_named(table))
 
