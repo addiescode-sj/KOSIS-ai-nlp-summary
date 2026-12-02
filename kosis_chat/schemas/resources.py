@@ -16,7 +16,8 @@ first use, kosis_chat/llm/providers.py build_client), so questions the rules ref
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from datetime import date
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, SecretStr
 
@@ -70,6 +71,90 @@ class LLMConfig(BaseModel):
             max_tokens=settings.max_tokens, max_input_tokens=settings.max_input_tokens,
             timeout_seconds=settings.timeout_seconds, base_url=settings.base_url, thinking_effort=settings.thinking_level,
         )
+
+class PlanPolicy(BaseModel):
+    """How a question's plan is chosen (T1-34 P1-b), injected by the caller like LLMConfig. The defaults are the
+    pipeline's behaviour before T1-34: nothing changes until a caller passes another value.
+
+    confidence: what the one-table graph does with the grade of the rules' plan (analyze/confidence.py).
+      "off"   the plan is not graded;
+      "note"  a suspect plan is still computed and the answer says what the rules could not read (a caveat);
+      "model" a suspect plan whose doubt is about a condition goes to the model's own plan (plan_write_llm, which sees
+              every category and what was not read); when that fails the rules' plan answers with the caveat.
+      "model_wide" (T1-36): "model", and a plan with no signal also goes to the model's plan when a word of the
+              question is left unexplained while a category was left at its total, or when the question asks a
+              difference the rules' plan does not compute (analyze/confidence.py open_hints).
+    fallback: what answers when no plan could be placed. "chatbot": the compact-v2 chatbot (numbers written by the
+      model); "refuse": a refusal, as a file-backed table already answers.
+    plan_layout: the order of the plan prompts' user message. "v1": question, tables, examples last; "v2": the examples
+      first under a line that says their names and codes are made up, then the tables, the question last.
+      "v3" (T1-35): v2 plus the plan checks of analyze/write.py (every category named in every select, the calculation
+      a compare / share / trend needs) for the one-table plan: said in the prompt, checked by code on the first plan
+      and said back once; a plan that only fails these checks still answers. The multi-table plan reads v3 as v2.
+      "v4" (T1-36): v3 plus three more checks (a rate asked of values that are not rates, a change answered
+      with only its amount or only its rate, a difference asked and not computed). The multi-table plan reads v4 as v2.
+    plan_llm: the model of the planning steps (plan_fill_llm, plan_write_llm, plan_multi_llm); None = the pipeline's
+      model. The sentence (compose) always uses the pipeline's model.
+
+    T3-79 and after, the one-table graph only (plan_rules and plan_fill_llm); each default is the behaviour before it:
+    group_sum: "on": an age the question says ("30대", "삼십대", "30~39세") is read whole over the table's ages (intervals or
+      one-year names) or left to the model.
+    fill_log: "on": the fill's user message and the model's reply are kept on its spans (an evaluation only: the spans
+      are also exported to Jaeger); with cond_fill the pick's too.
+    today (T3-82): the date a year said from today is counted from ("올해", "작년", "3년 전": judge/question.py parse),
+      when the table holds that year; also said in the plan_write_llm prompt. None: such a word is read as before it
+      (the latest period, a suspect plan). An evaluation gives a fixed date, so that a run can be repeated.
+    rank_totals (T3-84): "on": a ranking is computed without the totals of the category it ranks, by the rules and by
+      the model's plan, and a plan of a ranking question that still answers a total is not an answer.
+    cond_fill (T3-86): the question's words the rules could not read are paired with names of the table right after the
+      rules (analyze/pick.py: code decides what it can, the model answers a number per word in at most one call, code
+      checks every pair), and the plan is graded after that. "values": a value of a category left at its total; "full":
+      also the category a ranking is over and the item, and the rules read the question again in the table's names. A
+      condition no pair settled (a describing clause, a kind of category left at its total, a negation, a refused pair's
+      words) is said with the answer (a caveat, whatever confidence is); an open ranking or item ("full") goes
+      to the model's own plan, as does what confidence "model" / "model_wide" still doubt.
+    ask_kind (T3-87): what a question asks for is read closer. "label": an ordinal that is a part of a category's name
+      ("1순위" on '희망 직업(1순위)') asks for no ranking where the question names a value of that category or compares named
+      targets; a ranking word beside it, and an ordinal asked as the answer, rank as before (analyze/rules.py
+      _name_ordinals). And 비율 of two compared cells that are in % already is what they are: their difference (%p) is the
+      comparison asked, a multiple only by its own word ("몇 배", "배수": rules.py _comparison_of). "full": also, with confidence "model" or "model_wide" only (off and note hand nothing to the model),
+      a rate asked of values whose unit is known and no rate, with no calculation that gives a percent, goes to the model's
+      own plan, whether the rules or the fill placed it (analyze/confidence.py rate_hint); when no percent comes back, the
+      first plan answers as before.
+    json_plan (T3-91): what the model's own plan (plan_write_llm) is asked and checked with. "fallback": where that plan is
+      asked for today (the rules and the fill could not place the question, or the plan is in doubt) its menu of a long
+      category shows the names nearest to the question, and code checks the plan against the question (json_checks,
+      analyze/plan_guard.py). "first": the same right after the judge, with nothing of the rules shown; a plan that does
+      not pass is refused (no fill, no pick, no rules' answer, no chatbot). "shadow": the answer is as with "off"; the
+      "first" plan is made beside it and what came of it is kept on the "analyze.rules" span (its call is no record: not
+      in the call count, the spans or the waits; the question's wall time holds it).
+    json_checks: "off": json_plan without the checks of plan_guard (to measure the menu alone)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    confidence: Literal["off", "note", "model", "model_wide"] = "off"
+    fallback: Literal["chatbot", "refuse"] = "chatbot"
+    plan_layout: Literal["v1", "v2", "v3", "v4"] = "v1"
+    plan_llm: LLMConfig | None = None
+    group_sum: Literal["off", "on"] = "off"
+    fill_log: Literal["off", "on"] = "off"
+    today: date | None = None
+    rank_totals: Literal["off", "on"] = "off"
+    cond_fill: Literal["off", "values", "full"] = "off"
+    ask_kind: Literal["off", "label", "full"] = "off"
+    json_plan: Literal["off", "shadow", "fallback", "first"] = "off"
+    json_checks: Literal["on", "off"] = "on"
+
+    def record(self) -> dict:
+        """What a run manifest keeps (no key)."""
+        plan = self.plan_llm
+        return {"confidence": self.confidence, "fallback": self.fallback, "plan_layout": self.plan_layout,
+                "plan_llm": None if plan is None else {"provider": plan.provider, "model": plan.model,
+                                                       "base_url": plan.base_url},
+                "group_sum": self.group_sum, "fill_log": self.fill_log,
+                "today": None if self.today is None else self.today.isoformat(), "rank_totals": self.rank_totals,
+                "cond_fill": self.cond_fill, "ask_kind": self.ask_kind,
+                "json_plan": self.json_plan, "json_checks": self.json_checks}
 
 
 @dataclass(frozen=True)
@@ -144,4 +229,4 @@ def load_resources(table: TableInput, org_id: str | None = None) -> StatResource
 
 
 __all__ = ["DEFAULT_BASE_URL", "DEFAULT_MODEL", "LLMConfig", "LLMKeyMissing", "LookupCaches", "MAX_TABLES", "MOCK_PROVIDER",
-           "MOCK_RESPONSE", "MultiResources", "StatResources", "TABLE_LABELS", "load_resources"]
+           "MOCK_RESPONSE", "MultiResources", "PlanPolicy", "StatResources", "TABLE_LABELS", "load_resources"]

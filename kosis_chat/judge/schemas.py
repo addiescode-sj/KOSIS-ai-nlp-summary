@@ -8,6 +8,7 @@ node boundary); since T1-28 S2 they live in prepare/index.py, re-exported by jud
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import ConfigDict, Field, SkipValidation
@@ -77,6 +78,7 @@ class Parsed(BoundaryModel):
     matches: SkipValidation[list[Match]]
     rest: str  # the question with matched label text removed, for operation words
     words: SkipValidation[tuple[str, ...]] = ()  # question words that are not matched labels, particles cut off
+    dated: str | None = None  # T3-82: the question with its years said from today written out, when periods hold them
 
     def by_axis(self) -> dict[str, list[Match]]:
         out: dict[str, list[Match]] = {}
@@ -111,9 +113,11 @@ class Resolved(BoundaryModel):
 
 
 class JudgeIn(BoundaryModel):
-    """step_judge's input: the question as asked (the table and its index come from StatResources)."""
+    """step_judge's input: the question as asked (the table and its index come from StatResources). today: T3-82
+    (PlanPolicy.today; judge_multi reads none)."""
 
     question: str
+    today: SkipValidation[date | None] = None
 
 
 class JudgeOut(BoundaryModel):

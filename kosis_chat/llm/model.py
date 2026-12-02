@@ -7,6 +7,7 @@ from the shell environment variable it names, and build_client(settings) stays f
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import time
@@ -57,6 +58,11 @@ class LLMClient(ABC):
     @abstractmethod
     def generate(self, system: str, user: str) -> LLMResult:
         """Return the model's reply for one system + user prompt pair."""
+
+    def limited(self, max_tokens: int) -> LLMClient:
+        """This client for one short reply (T3-79, the v3 fill): at most max_tokens, and no thinking where its request
+        can say so. A client that has neither setting is used as it is; this client itself is not changed."""
+        return self
 
     @classmethod
     def from_config(cls, config: LLMConfig) -> LLMClient:
@@ -139,6 +145,15 @@ class HCXClient(LLMClient):
     @property
     def is_reasoning(self) -> bool:
         return self.config.model.upper().startswith(self.REASONING_MODELS)
+
+    def limited(self, max_tokens: int) -> HCXClient:
+        """A copy whose requests cap the reply (T3-79). A reasoning model that thinks keeps its own cap: its thinking
+        tokens count toward it, and a small one would leave no room for the reply."""
+        if self.is_reasoning and (self.config.thinking_effort or "none") != "none":
+            return self
+        other = copy.copy(self)
+        other.config = self.config.model_copy(update={"max_tokens": min(max_tokens, self.config.max_tokens)})
+        return other
 
     def generate(self, system: str, user: str) -> LLMResult:
         result, http_code, retry_after = self._observed_call(system, user, 1)

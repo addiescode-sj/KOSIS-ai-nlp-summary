@@ -10,6 +10,7 @@ rule_plan and build_plan. The split into rules.py / place.py is left for later.
 from __future__ import annotations
 
 import re
+from datetime import date
 from itertools import product
 
 from kosis_chat.analyze import blocks as build  # T1-28 S3a: was compute/build.py
@@ -38,6 +39,8 @@ from kosis_chat.judge.question import (
 )
 from kosis_chat.judge.question import group_parts_of  # isort: skip  # loop 7
 from kosis_chat.judge.question import label_forms  # isort: skip  # loop 14
+from kosis_chat.judge.question import COUNT_KINDS, cell_measure  # isort: skip  # T3-79
+from kosis_chat.shared.labels import SEX_NAMES  # isort: skip  # T3-79
 from kosis_chat.shared.labels import TEN_GROUP, interval_bounds  # isort: skip  # loop 14
 from kosis_chat.shared.patterns import UNIT_PAREN as _UNIT_PAREN  # isort: skip  # loop 14
 
@@ -59,6 +62,7 @@ from kosis_chat.shared.patterns import ROLE_AXES, STAY_AXIS, VISIT_AXIS, role_ki
 from kosis_chat.shared.patterns import BOTH_SEXES, WHOLE_AFTER  # isort: skip  # loop 16
 from kosis_chat.shared.patterns import GAP_CHANGE, GAP_WORDS  # isort: skip  # loop 18
 from kosis_chat.shared.patterns import NATIVE_COUNT, count_of  # isort: skip  # loop 20
+from kosis_chat.shared.patterns import MULTI_DIFF, ORDINAL, ordinal_of  # isort: skip  # T3-87
 
 PERIOD_AXIS = "시점"  # Plan.over when an extreme question ranks periods ("가장 낮았던 해")
 RECENT_POINTS = 5
@@ -181,12 +185,65 @@ def _percent_only(question: str, index: TableIndex, codes: dict[str, list[str]])
             codes[name] = percent
 
 
+def _ranks(text: str) -> bool:
+    """A word of a ranking, in the question without the labels it names."""
+    return bool(EXTREME_WORDS.search(MOST_RECENT.sub(" ", text)) or RANK_WORDS.search(text))
+
+
+# T3-87: what follows an ordinal asked as the answer, not said as a part of a name, on the squashed question: the sentence's
+# end or its copula ("어느 활동이 1순위야", "서울의 1순위는?"), a place taken ("1순위를 차지한"), or a place among the many
+# ("2번째로 많은", "1순위로 가장 많이").
+_ORDINAL_ASKED = re.compile(r"(?:이|가)?(?:야|니|냐|지|예요|에요|입니까|인가|일까|였)|(?:은|는|이|가)?[?.!]*$|(?:을|를)(?:차지|기록)"
+                            r"|에(?:오른|올랐|오르)|으?로(?:가장|제일)?(?:많|적|높|낮|크|큰|작)")
+_WHICH = re.compile(r"무엇|무슨|뭐|뭔|뭘|어디|어느|어떤|누구|누가")
+
+
+def _without_ordinals(rest: str, ordinals: list[str]) -> str:
+    return ORDINAL.sub(lambda m: " " if m.group(0) in ordinals else m.group(0), rest) if ordinals else rest
+
+
+def _name_ordinals(question: str, rest: str, index: TableIndex, codes: dict[str, list[str]]) -> list[str]:
+    """T3-87 (PlanPolicy.ask_kind): the ordinals the question says as a part of a category's name, its number and its word
+    the name's own ("1순위" on '희망 직업(1순위)'): they ask for no ranking. Only where the question is settled without one:
+    it names a value of that category ("1순위로 교사를 고른"), or compares targets it names ("남자와 여자 중 ... 더 높은").
+    Not an ordinal asked as the answer (_ORDINAL_ASKED), nor in a question that asks which one or when with no other word
+    that compares or ranks ("1순위 희망 직업은 무엇이야"), nor where a value is named of two categories with an ordinal (one
+    word names it in both, and which ordinal goes with it is not read): those are read as before."""
+    names: dict[tuple[int, str], list[str]] = {}
+    for name in index.axes:
+        if name != ITEM_AXIS:
+            for m in ORDINAL.finditer(squash(name)):
+                names.setdefault(ordinal_of(m), []).append(name)
+    q = squash(question)
+    said: dict[str, list[re.Match]] = {}
+    for m in ORDINAL.finditer(q) if names else ():
+        if ordinal_of(m) in names:
+            said.setdefault(m.group(0), []).append(m)
+    if not said:
+        return []
+    ranked = _ranks(_without_ordinals(rest, list(said)))
+    compared = bool(COMPARE_WORDS.search(rest))
+    if not ranked and (ASKS_PERIOD.search(question) or (_WHICH.search(question) and not compared)):
+        return []
+    valued = {n for found in names.values() for n in found if any(c != _total(index, n) for c in codes.get(n, []))}
+    if len(valued) > 1:
+        return []
+    targets = compared and any(len(v) >= 2 for v in codes.values())
+    out = []
+    for text, found in said.items():
+        if q.count(text) != len(found) or any(_ORDINAL_ASKED.match(q, m.end()) for m in found):
+            continue
+        if targets or valued & set(names[ordinal_of(found[0])]):
+            out.append(text)
+    return out
+
+
 def _question_type(question: str, periods: Periods, codes: dict[str, list[str]], matches: list[Match],
                    rest: str | None = None, between: tuple[str, ...] = ()) -> QuestionType:
     # loop 3: a place other than the first ("세 번째로 많은", "2위", "상위 3개") ranks too. Loop 4: the ranking words are
     # read on the question without the labels it names (rest), so an ordinal in a label ('첫째아', '1순위') ranks nothing.
     ranking = question if rest is None else rest
-    if EXTREME_WORDS.search(MOST_RECENT.sub(" ", ranking)) or RANK_WORDS.search(ranking):
+    if _ranks(ranking):
         return "extreme"
     if _asks_share(question, matches, between):
         return "share"
@@ -201,13 +258,13 @@ def _question_type(question: str, periods: Periods, codes: dict[str, list[str]],
     return "value"
 
 
-def _number_range(question: str, index: TableIndex) -> tuple[str, list[str]] | None:
+def _number_range(question: str, index: TableIndex, singles: bool = False) -> tuple[str, list[str]] | None:
     """'3인 이하' -> (axis, [1인, 2인, 3인] codes); '5인 이상' -> 5인 + the smallest 'K인 이상' above (no double count);
     '65세 이상' on a category that holds '65세이상' itself -> that code alone (loop 8). Loop 14: a ten group said as
-    one word ('20대') -> the interval names it is made of (_ten_group)."""
+    one word ('20대') -> the interval names it is made of (_ten_group; singles: T3-79, the one-year names too)."""
     m = _NUM_RANGE.search(question)
     if not m:
-        return _counted_range(question, index) or _ten_group(question, index)
+        return _counted_range(question, index) or _ten_group(question, index, singles)
     n, unit, how = int(m.group(1)), m.group(2), m.group(3)
     for name, axis in index.axes.items():
         numbered = {}
@@ -285,13 +342,24 @@ def _counted_range(question: str, index: TableIndex) -> tuple[str, list[str]] | 
     return None
 
 
-def _ten_group(question: str, index: TableIndex) -> tuple[str, list[str]] | None:
+_ONE_YEAR = re.compile(r"^(\d{1,3})세$")  # T3-79: a one-year age name ('30세'), squashed, its brackets cut off
+
+
+def _one_year_names(axis) -> dict[str, int]:
+    """T3-79: code -> age of a category's one-year age names."""
+    return {c: int(m.group(1)) for c, label in axis.labels.items()
+            if (m := _ONE_YEAR.match(squash(_UNIT_PAREN.sub("", label))))}
+
+
+def _ten_group(question: str, index: TableIndex, singles: bool = False) -> tuple[str, list[str]] | None:
     """Loop 14: (axis, codes) for one ten group the question says as one word ('20대': shared TEN_GROUP) on a category
     of interval names of one counting word (shared interval_bounds: '20-24세', '25 - 29세'): the names that lie inside
     the group and fill it from its first number to its last ('20-24세' and '25-29세' for 20 to 29), to be added. None
     (as before) when the question says two groups or none, when the group's words are a part of a name the question
     names ('20대 초반', a name '20대'), when another name of that category is named too, or when the names do not fill
-    the group (bounds that do not meet it, an open name '80세 이상' inside it)."""
+    the group (bounds that do not meet it, an open name '80세 이상' inside it).
+    T3-79 (singles): in a table with no category of interval names, also the ten one-year names ('30세' ... '39세') of
+    the one category that holds all of them, under the same conditions."""
     groups = list(TEN_GROUP.finditer(question))
     if len(groups) != 1:
         return None
@@ -323,7 +391,199 @@ def _ten_group(question: str, index: TableIndex) -> tuple[str, list[str]] | None
         if any(nxt[0] != cur[1] + 1 for cur, nxt in zip(inside, inside[1:])):
             return None
         return name, [c for _, _, c in inside]
+    if not singles:
+        return None
+    filled = []
+    for name, axis in index.axes.items():
+        ages = _one_year_names(axis)
+        inside = sorted((age, c) for c, age in ages.items() if low <= age <= high)
+        if [age for age, _ in inside] != list(range(low, high + 1)):
+            continue
+        if any(m.axis == name and m.code != _total(index, name) for m in matches):
+            return None  # another name of the category is named
+        opened = [lm for label in axis.labels.values() if (lm := _NUM_LABEL.match(label.strip())) and lm.group(3)]
+        if any(low <= int(lm.group(1)) <= high for lm in opened):
+            return None
+        filled.append((name, [c for _, c in inside]))
+    return filled[0] if len(filled) == 1 else None  # two categories of ages: which one is meant is not read
+
+
+# T3-79: an age as people say it, a number in digits or in Korean ('30', '삼십', '서른', '서른다섯'), with 대 / 세 / 살,
+# one age, a range ('30~39세', '30세부터 39세까지', '30세 이상 40세 미만') or a ten group. What follows it may change
+# what it means ('30대 이상', '30대 초반', '20~30대'): such a phrase is found and not read (no bounds).
+_SINO = "[이삼사오육칠팔구]?십[일이삼사오육칠팔구]?"
+_SINO_DIGIT = {c: n for n, c in enumerate("일이삼사오육칠팔구", start=1)}
+_NATIVE_TEN = {"열": 10, "스물": 20, "스무": 20, "서른": 30, "마흔": 40, "쉰": 50, "예순": 60, "일흔": 70, "여든": 80, "아흔": 90}
+_NATIVE_ONE = {"하나": 1, "한": 1, "둘": 2, "두": 2, "셋": 3, "세": 3, "넷": 4, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7,
+               "여덟": 8, "아홉": 9}
+_NUMBER = rf"(?:\d{{1,3}}|{_SINO}|(?:{'|'.join(_NATIVE_TEN)})(?:{'|'.join(_NATIVE_ONE)})?)"
+_NUMBER_AT = r"(?:(?<![\d.])(?=\d)|(?<![가-힣])(?=[가-힣]))"  # a number of its own, not the tail of another word
+_AGE_UNIT = r"(?:세(?!대|기|금|입|율|종)|살(?!림|고|던|아|인))"
+_NOT_AGES = r"(?!\s*(?:도시|기업|그룹|품목|산업|업종|국|강|범죄|은행|학|졸))"
+_AGE_SAID = re.compile(
+    rf"{_NUMBER_AT}(?P<lo>{_NUMBER})\s*{_AGE_UNIT}\s*(?P<from>이상|초과)\s*(?:부터|에서)?[\s,]*(?:만\s*)?"
+    rf"(?P<hi>{_NUMBER})\s*{_AGE_UNIT}\s*(?P<to>이하|미만)"
+    rf"|{_NUMBER_AT}(?P<a>{_NUMBER})\s*(?:세|살)?\s*(?:[-~∼～]|부터|에서)\s*(?:만\s*)?(?P<b>{_NUMBER})\s*{_AGE_UNIT}(?:\s*까지)?"
+    r"(?P<a_tail>\s*(?:이상|이하|미만|초과))?"
+    rf"|{_NUMBER_AT}(?P<t_head>{_NUMBER}\s*대?\s*(?:[·,、~\-∼～/]|부터|에서|과|와|및)\s*)?(?P<t>[1-9]0|[이삼사오육칠팔구]?십"
+    rf"|{'|'.join(_NATIVE_TEN)})\s*대{_NOT_AGES}"
+    r"(?P<t_tail>\s*(?:초반|전반|중반|후반|초중반|중후반|이상|이하|미만|초과|이후|이전|부터|까지|[~\-∼～]))?"
+    rf"|{_NUMBER_AT}(?P<n>{_NUMBER})\s*{_AGE_UNIT}(?P<n_tail>\s*(?:이상|이하|미만|초과|까지|부터|이후|이전|전후|가량|정도|쯤|[~\-∼～]))?"
+    r"|(?P<odd>(?<!\d)(?:[1-9]0){2,}\s*(?:세대|대)|[이삼사오육칠팔구]{2}십\s*대"
+    r"|(?<![\d.])\d{2}\s*[~∼～]\s*\d{2}(?![\d.년월일시분초%퍼명인건개위호회차원배])"
+    rf"|{_NUMBER_AT}{_NUMBER}\s*부터\s*{_NUMBER}\s*까지)")
+
+
+def _age_number(text: str) -> int:
+    if text.isdigit():
+        return int(text)
+    if "십" in text:
+        tens, _, ones = text.partition("십")
+        return 10 * _SINO_DIGIT.get(tens, 1) + _SINO_DIGIT.get(ones, 0)
+    ten = next(t for t in _NATIVE_TEN if text.startswith(t))
+    return _NATIVE_TEN[ten] + _NATIVE_ONE.get(text[len(ten):], 0)
+
+
+def _age_bounds(m: re.Match) -> tuple[int, int] | None:
+    """The ages an _AGE_SAID phrase means, both ends in; None when it is one of those not read."""
+    g = m.groupdict()
+    if g["lo"] is not None:
+        return _age_number(g["lo"]) + (g["from"] == "초과"), _age_number(g["hi"]) - (g["to"] == "미만")
+    if g["a"] is not None:
+        return None if (g["a_tail"] or "").strip() in ("이상", "초과") else (
+            _age_number(g["a"]), _age_number(g["b"]) - ((g["a_tail"] or "").strip() == "미만"))
+    if g["t"] is not None:
+        low = _age_number(g["t"])
+        return None if g["t_head"] or g["t_tail"] else (low, low + 9)
+    if g["n"] is not None:
+        return None if g["n_tail"] else (_age_number(g["n"]),) * 2
     return None
+
+
+def _spans_of(q: str, form: str) -> list[tuple[int, int]]:
+    out, at = [], q.find(form) if form else -1
+    while at >= 0:
+        out.append((at, at + len(form)))
+        at = q.find(form, at + 1)
+    return out
+
+
+def _ages_read(question: str, index: TableIndex, parsed: Parsed, found: tuple[str, list[str]] | None
+               ) -> tuple[tuple[str, list[str]] | None, list[str], list[str]]:
+    """T3-79 (group_sum): (what the question's age picks, the words it was read from, the words left unread).
+
+    An age no name of the table (or of its title) says whole is read only whole: as one name with the same ages, else
+    as the names that fill it with no gap (intervals, or one-year names), in the one category of ages that has them,
+    with no other name of it said. `found` is the rules' own reading (a ten group, "65세 이상"), kept when it is of this
+    age. Two ages, an age left out ("30대를 제외한"), or one only found (_AGE_SAID) are not read."""
+    from kosis_chat.analyze import confidence  # it imports this module
+
+    q = squash(question)
+    covered = confidence.covered_spans(index, parsed)
+    said: list[tuple[re.Match, tuple[int, int], str]] = []
+    for m in _AGE_SAID.finditer(question):
+        start, text = len(squash(question[: m.start()])), squash(m.group(0))
+        if not any(a <= start and start + len(text) <= b for a, b in covered):
+            said.append((m, (start, start + len(text)), text))
+    if not said:
+        return found, [], []
+    words = list(dict.fromkeys(text for _, _, text in said))
+    axes = confidence.axis_kinds(index)["age"]
+    bounds = {_age_bounds(m) for m, _, _ in said}
+    if len(said) == 1 and said[0][0]["n_tail"] and found is not None and found[0] in axes and _NUM_RANGE.search(question):
+        return found, [], []  # "65세 이상": the rules' range over numbered names
+    if None in bounds or len(bounds) != 1 or EXCLUDE.search(question) or _NEGATED.search(question):
+        return None if found is not None and found[0] in axes else found, [], words
+    ((low, high),) = bounds
+    if found is not None and said[0][0]["t"] and found == _ten_group(question, index, True):
+        return found, [], []
+    spans = [span for _, span, _ in said]
+    picked: list[tuple[str, list[str]]] = []
+    for name in axes:
+        labels = index.axes[name].labels
+        others = [m for m in parsed.matches if m.axis == name and m.code != _total(index, name) and any(
+            not any(a <= s and e <= b for a, b in spans) for s, e in _spans_of(q, m.form))]
+        opened = [lm for label in labels.values() if (lm := _NUM_LABEL.match(label.strip())) and lm.group(3)]
+        if others or any(low <= int(lm.group(1)) <= high for lm in opened):
+            continue
+        own = {c: b[:2] for c, label in labels.items()
+               if (b := interval_bounds(_UNIT_PAREN.sub("", label))) and b[2] == "세"}
+        ones = {c: (age, age) for c, age in _one_year_names(index.axes[name]).items()}
+        for names in (own, ones):
+            inside = sorted((b, c) for c, b in names.items() if low <= b[0] and b[1] <= high)
+            whole = [c for b, c in inside if b == (low, high)]
+            filled = (inside and inside[0][0][0] == low and inside[-1][0][1] == high
+                      and all(nxt[0][0] == cur[0][1] + 1 for cur, nxt in zip(inside, inside[1:])))
+            if len(whole) == 1 or (not whole and filled):
+                picked.append((name, whole or [c for _, c in inside]))
+                break
+    if len(picked) != 1:
+        return None if found is not None and found[0] in axes else found, [], words
+    return picked[0], words, []
+
+
+GROUP_OF_TARGETS = "묶음 나이의 여러 대상"  # an age read as several names, over several targets: no rule adds and compares them
+UNSAID = "질문에서 읽지 못한 말"  # the fill is asked about categories, not about such words (analyze/node.py)
+_NEGATED = re.compile(r"아닌|아니고|아니라|아니면|않은|않는")
+_SOME_PERIOD = re.compile(r"최근\s*(?:\d|[가-힣]{1,2}\s*년)|지난(?!\s*해)")  # a stretch of time no period was read from
+_RATE_SAID = re.compile(r"성비|비율|비중|구성비|퍼센트|프로(?![가-힣])|%|[가-힣]{1,4}[율률](?=[은이을의로과와도]|[^가-힣]|$)")
+# Words of a question that say nothing of a cell: which of them, how many, and a measure's counting word.
+_ASKING = re.compile(r"^(?:누가|누구|어느쪽|뭐가|뭐|쪽|나이|연령|연령대|나이대|건수|인원|인원수|명수|가구수|횟수|숫자|수치|값|적어)"
+                     r"(?:야|이야|예요|이에요|인가요?|지|죠|요|좀)?$")
+_COUNTED = re.compile(r"^[년월살건명곳배쪽때](?:에서|에는|에|까지|부터|이랑|랑|은|는|이|가|을|를|의|도|과|와|로|이야|야|예요|이에요"
+                      r"|인가요?|이죠|이지|이나)$")  # "2022년에", "몇 건이야"
+
+
+def _around_table_words(question: str, index: TableIndex, covered: list[tuple[int, int]]) -> list[str]:
+    """What a word of the question adds to a word of the table it holds ("외국인혼인" on a table of 혼인): not a word a
+    question is asked with, not an inflection. confidence.unexplained_words takes the whole word as explained."""
+    from kosis_chat.analyze import confidence
+
+    table = confidence._table_words(index)
+    out = []
+    for m in confidence._WORD.finditer(question):
+        start, token = len(squash(question[: m.start()])), m.group(0)
+        held = [max(a - start, 0) for a, b in covered if a < start + len(token) and start < b]
+        held += [token.find(t) for t in table if t in token]
+        before = token[: min(held, default=0)]
+        if len(before) >= 2 and not any(ch.isdigit() for ch in before) and not confidence._FUNCTION.match(before):
+            out.append(before)
+    return out
+
+
+def _unsaid(plan: Plan, index: TableIndex) -> list[str]:
+    """T3-79 (group_sum): what the question says that a plan over the ages it says does not account for: a condition or
+    a period the confidence checks doubt, a word nothing explains (confidence.unexplained_words), a negation, a sum of the two or a rate the plan does not compute. Such a group is not answered by the rules: its sum
+    would be of other cells than the ones asked, with no word of care. The sexes of a table with no category of them are
+    left to the fill while the plan still needs it (the items the question says in other words)."""
+    from kosis_chat.analyze import confidence  # it imports this module
+
+    question = plan.question
+    parsed = parse(index, question)
+    rest, covered = parsed.rest, confidence.covered_spans(index, parsed)
+    both = _BOTH_SEXES.search(question)  # said by itself below: not a word nothing explains
+    said = {**plan.said, **({"": [squash(both.group(0))]} if both else {})}
+    graded = confidence.grade_plan(question, index, plan.model_copy(update={"said": said}))
+    needed: list[str] = []
+    _fixed(plan, index, {n for n, named in plan.codes.items() if len(named) >= 2 or n == plan.over}, needed)
+    sexes = any(len(named) >= 2 and {squash(index.axes[n].labels[c]) for c in named} <= set(SEX_NAMES)
+                for n, named in plan.codes.items() if n in index.axes)
+    words: list[str] = []
+    for signal in graded.signals:
+        if not (signal.kind == "sex_absent" and needed):
+            words += signal.words or (signal.kind,)
+    left = [*graded.unexplained, *_around_table_words(question, index, covered)]
+    words += [w for w in left if not (_ASKING.match(w) or _COUNTED.match(w))]
+    if both and not sexes and not needed:
+        words.append(both.group(0))
+    if parsed.periods.explicit and not plan.periods and not plan.missing_years:
+        words.append("시점")  # "2022년 3월" of a yearly table
+    checks = [_NEGATED, _SOME_PERIOD]
+    if plan.pattern == "sum" and not (asks_level(rest) or asks_relative(rest)):
+        checks.append(_RATE_SAID)
+    ends = [(m, len(squash(question[: m.end()]))) for pattern in checks for m in pattern.finditer(question)]
+    words += [squash(m.group(0)) for m, end in ends if not any(a < end <= b for a, b in covered)]
+    return list(dict.fromkeys(words))
 
 
 def _both_sexes(question: str, index: TableIndex, codes: dict[str, list[str]]) -> None:
@@ -340,6 +600,25 @@ def _both_sexes(question: str, index: TableIndex, codes: dict[str, list[str]]) -
             continue
         if len(pair) == 2 and len(codes.get(name, [])) < 2:
             codes[name] = sorted(pair, key=lambda c: axis.labels[c] != "남자")
+
+
+AGE_UNREAD = "질문의 나이"
+
+
+def _ages_left_open(index: TableIndex, unread: list[str], codes: dict[str, list[str]]) -> list[str]:
+    """T3-79: the unresolved entries of age words no code was found for, in a table with a category of ages (none
+    otherwise: the table cannot tell ages apart); the codes a part of such a word matched are dropped, so the model
+    chooses them."""
+    from kosis_chat.analyze import confidence  # it imports this module
+
+    axes = confidence.axis_kinds(index)["age"]
+    if not axes:
+        return []
+    for name in axes:
+        if name != ITEM_AXIS:
+            codes.pop(name, None)
+    told = f"{AGE_UNREAD}({', '.join(unread)})에 맞는 코드를 규칙이 정하지 못함"
+    return [f"{axes[0]}: {told}" if len(axes) == 1 and axes[0] != ITEM_AXIS else told]
 
 
 def _drop_children(index: TableIndex, codes: dict[str, list[str]]) -> None:
@@ -584,24 +863,62 @@ def _names_the_table(index: TableIndex, matches: list[Match], codes: dict[str, l
     return list(dict.fromkeys(out))
 
 
-def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None = None) -> Plan:
-    parsed = parse(index, question)
+def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None = None, *,
+              group_sum: bool = False, today: date | None = None, rank_totals: bool = False,
+              ask_kind: bool = False) -> Plan:
+    """The rules' plan for the question (the module's docstring). group_sum (T3-79, PlanPolicy.group_sum): read an
+    age the question says whole over the table's ages (or leave it open; GROUP_OF_TARGETS: left to the model).
+    today (T3-82, PlanPolicy.today): the date the years said from today are counted from. rank_totals (T3-84): a
+    ranking's candidates are read without the totals (_pool_of). ask_kind (T3-87, PlanPolicy.ask_kind): an ordinal that
+    is a part of a category's name ranks nothing (_name_ordinals), and 비율 of two cells in % asks for no multiple of them
+    (_comparison_of)."""
+    ages: list[str] = []
+    plan = _rule_plan(question, index, default_applied, group_sum, today, rank_totals, ages, ask_kind)
+    if group_sum and ages:
+        if plan.type == "extreme" and plan.over == ages[0]:  # "30대 중 가장 많은 나이": ranked among the ages said
+            plan.candidates = list(plan.codes[ages[0]])
+        elif (plan.type != "extreme" and plan.pattern is None and len(plan.codes.get(ages[0], ())) >= 2
+              and any(len(named) >= 2 for name, named in plan.codes.items() if name != ages[0])):
+            plan.unresolved.append(GROUP_OF_TARGETS)  # its cells would be listed or compared one age at a time
+        if unsaid := _unsaid(plan, index):
+            plan.unresolved.append(f"{UNSAID}: {', '.join(unsaid)}")
+    return plan
+
+
+def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None, group_sum: bool,
+               today: date | None, rank_totals: bool, ages: list[str], ask_kind: bool = False) -> Plan:
+    """rule_plan's reading; ages (T3-79): the category a group of ages is read on is added to it."""
+    parsed = parse(index, question, today)
     resolved = resolve(index, parsed)
     codes = {name: _order_in_question(question, index, name, sorted(cs)) for name, cs in resolved.codes.items()}
     _one_word_one_axis(index, parsed.matches, codes)
     left_open = _names_the_table(index, parsed.matches, codes)
     ranged = None
-    if found := _number_range(question, index):
+    found = _number_range(question, index, group_sum)
+    aged: list[str] = []  # T3-79: the age words read here, and the ones no code was found for (_ages_read)
+    unread: list[str] = []
+    if group_sum:
+        found, aged, unread = _ages_read(question, index, parsed, found)
+    if found:
         codes[found[0]] = found[1]
         ranged = found[0]
     # loop 14: a ten group (_ten_group); loop 20: or a lower end of counted names (_counted_range), one target too
-    grouped = found is not None and not _NUM_RANGE.search(question) and len(found[1]) >= 2
+    grouped = found is not None and (bool(aged) or not _NUM_RANGE.search(question)) and len(found[1]) >= 2
+    if group_sum and found is not None and (aged or (grouped and TEN_GROUP.search(question))):
+        ages.append(ranged)
     _both_sexes(question, index, codes)
+    if unread:  # the age condition would be dropped, or be the one name its last number happens to say ("30~39세")
+        left_open += _ages_left_open(index, unread, codes)
+    said = {found[1][0]: aged} if aged else {}
     _drop_children(index, codes)
     _percent_only(question, index, codes)
     default = dict(default_applied or {})
     # loop 18: the names and the table's words a label may stand before "의 몇 퍼센트" with (_of_percent_named)
     between = (*(m.form for m in parsed.matches), *_table_words(index))
+    # T3-87: left out of the words every step below reads a ranking from (the type, which place: _extreme_plan)
+    ordinals = _name_ordinals(question, parsed.rest, index, codes) if ask_kind else []
+    if ordinals:
+        parsed = parsed.model_copy(update={"rest": _without_ordinals(parsed.rest, ordinals)})
     kind = _question_type(question, parsed.periods, codes, parsed.matches, parsed.rest, between)
     if kind in ("value", "compare") and _scoped_percent(question, index, codes, parsed.rest):
         kind = "share"  # loop 11: "정규직 중 여자는 몇 퍼센트야": a part of the group the question looks inside
@@ -629,7 +946,9 @@ def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] 
     months = bool(BY_MONTH.search(question)) or (kind == "trend" and len(p.singles) == 1 and not p.ranges)
     periods, missing = _periods(p, index, default, months, years_step(question))
     plan = Plan(question, kind, codes, periods, missing_years=missing, default_applied=default,
-                events=list(parsed.periods.events), pairs=pairs, pair_reference=pair_reference)
+                events=list(parsed.periods.events), pairs=pairs, pair_reference=pair_reference, said=said,
+                dated=parsed.dated is not None, rank_totals=rank_totals, ordinals=ordinals,
+                ask_kind=ask_kind)
     plan.unresolved += left_open
     plan.pattern, plan.groups = _operation(question, parsed.rest, parsed.periods, index, kind, months,
                                            _adds_targets(parsed, codes, ranged))
@@ -639,6 +958,10 @@ def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] 
             and len(parsed.periods.singles) <= 1 and all(len(v) <= 1 for n, v in codes.items() if n != ranged)
             and not any(asked_comparison(parsed.rest))):
         plan.pattern, plan.groups = "sum", []
+    # T3-79: a group of one-year names (read only with group_sum): build_plan checks that its cells can be added
+    if (group_sum and grouped and plan.pattern == "sum" and not plan.groups
+            and set(codes[ranged]) <= set(_one_year_names(index.axes[ranged]))):
+        plan.group = ranged
     if (kind in ("value", "compare") and (plan.pattern is None or (plan.pattern == "sum" and not plan.groups))
             and _excluded(question, index, codes, periods)):
         plan.pattern, plan.groups, plan.type = "excl", [], "compare"  # loop 4: the total minus the part left out
@@ -656,7 +979,7 @@ def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] 
     if plan.pattern is None and named_pool is None and (pair := _two_by_two(question, plan, parsed.rest, parsed)):
         plan.pattern, plan.groups, plan.type = pair
         return plan
-    if plan.pattern is None and kind == "trend" and (ratio := _period_ratio(question, parsed.rest, plan)):
+    if plan.pattern is None and kind == "trend" and (ratio := _period_ratio(parsed.dated or question, parsed.rest, plan)):
         plan.pattern, plan.groups, plan.type = "pratio", ratio, "compare"
         return plan
     if plan.pattern is None and kind in ("trend", "compare") and _values_only(parsed, kind, codes):
@@ -997,9 +1320,33 @@ def _ranked_each(plan: Plan, index: TableIndex) -> str | None:
     return several[0]
 
 
+# T3-84 (PlanPolicy.rank_totals): the name of a whole as tables write it, its spaces, marks and code left out ("전 국",
+# "[합계]", "00 전국", "A00.계", "Total"). Wider than is_total, and for the candidates of a ranking only: what fills a
+# category the question leaves out (_total) stays is_total's.
+_WHOLE_NAME = re.compile(r"(?:전국)?(?:합계|총계|소계|총합계?|총수|전체|계)|전국|(?:sub|grand)?total", re.IGNORECASE)
+_CODE_HEAD = re.compile(r"^[A-Za-z]{0,3}\d{1,6}(?:[\s.:_)\-]+|(?=[가-힣]))")
+_NAME_MARKS = re.compile(r"[\s<>\[\](){}·.:*_\-]+")
+
+
+def names_whole(label: str) -> bool:
+    core = _UNIT_PAREN.sub("", label or "").strip()
+    return bool(_WHOLE_NAME.fullmatch(_NAME_MARKS.sub("", _CODE_HEAD.sub("", core.strip("<>[](){}·*-_ ")))))
+
+
+def without_totals(index: TableIndex, name: str, codes: list[str]) -> list[str]:
+    """T3-84: the codes of a category a ranking may rank: not a whole by name (names_whole), nor a group marked as a
+    total ("임금근로자-계") or the category's own whole when it holds another of them."""
+    axis = index.axes[name]
+    kept = [c for c in codes if c not in axis.labels or not names_whole(axis.labels[c])]
+    return [c for c in kept if c not in axis.labels or not (is_total(axis.labels[c]) or c == _total(index, name))
+            or not any(o != c and o in axis.labels and _holds(index, name, c, o) for o in kept)]
+
+
 def _pool_of(plan: Plan, index: TableIndex, name: str) -> list[str]:
-    """The candidates of a ranking over a category: the ones the question names one by one (loop 11), else _pool."""
-    return list(plan.candidates) if plan.candidates and plan.over == name else _pool(index, name, plan.codes.get(name))
+    """The candidates of a ranking over a category: the ones the question names one by one (loop 11), else _pool.
+    T3-84 (plan.rank_totals): without the totals."""
+    pool = list(plan.candidates) if plan.candidates and plan.over == name else _pool(index, name, plan.codes.get(name))
+    return without_totals(index, name, pool) if plan.rank_totals else pool
 
 
 def _listing(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None) -> Built:
@@ -1419,23 +1766,7 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
         refs = _refs(lookup, [(f, period or "") for f in pair], problems)
         if problems:
             raise Unresolved(problems)
-        if per := _per_unit(plan.question, index, side, plan.codes[side]):
-            return build.compare(refs, note=note, per=per)
-        labels = [index.axes[side].labels[c] for c in plan.codes[side]]
-        parsed = parse(index, plan.question)
-        diff, ratio = asked_comparison(parsed.rest)
-        reference = reference_index(plan.question, labels, [m.form for m in parsed.matches] + _table_words(index),
-                                    _said(parsed, side, plan.codes[side]))
-        # loop 8: "부산은 서울의 몇 퍼센트". Of cells already in % a percent names their unit, unless a ratio is asked.
-        in_percent = any((index.measure_of(ITEM_AXIS, f[ITEM_AXIS]) or (None,))[0] in ("%", "퍼센트")
-                         for f in pair if ITEM_AXIS in f)
-        if reference is not None and asks_level(parsed.rest) and (ratio or not in_percent):
-            return build.level(refs, reference, note)
-        # loop 9: "서울은 부산보다 몇 퍼센트 많아": the difference as a percent of the reference (not of cells in %,
-        # where a percent may be a difference in points)
-        if reference is not None and asks_relative(parsed.rest) and not in_percent:
-            return build.relative(refs, reference, note)
-        return build.compare(refs, reference, note, asked=diff or ratio, diff=diff or not ratio)
+        return _compare_shape(plan, index, side, pair, refs, note)
     if kind == "share":
         return _share_plan(plan, index, lookup, note)
     if kind == "extreme" and (repeat := _ranked_each(plan, index)) is not None:
@@ -1447,6 +1778,59 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
     if kind == "extreme":
         return _extreme_plan(plan, index, lookup, note)
     raise Unresolved(["질문 유형"])
+
+
+def _in_percent(index: TableIndex, fixed: dict[str, str]) -> bool:
+    """A cell (its codes) is measured in %: by its item, or by the category that holds the measure."""
+    names = [ITEM_AXIS, *(n for n in fixed if n != ITEM_AXIS)]
+    unit = next((m[0] for n in names if n in fixed and (m := index.measure_of(n, fixed[n])) and m[0]), None)
+    return unit in ("%", "퍼센트")
+
+
+def _comparison_of(plan: Plan, index: TableIndex, pair: list[dict[str, str]], rest: str,
+                   reference: int | None) -> tuple[bool, bool]:
+    """asked_comparison. T3-87 (plan.ask_kind): 비율 of two cells in % is what they are, not a multiple asked ("1순위 비율은
+    남자가 여자보다 더 높아?" asks their difference in %p). A ratio said in another word ("몇 배", "배수"), one as a percent of
+    the other (asks_level) and "A 대비 B의 비율" with no word of more or less are read as before."""
+    diff, ratio = asked_comparison(rest)
+    if not plan.ask_kind or not ratio or any(m.group(0) != "비율" for m in ASKS_RATIO.finditer(rest)):
+        return diff, ratio
+    if (reference is not None and asks_level(rest)) or ("대비" in rest and not MULTI_DIFF.search(rest)):
+        return diff, ratio
+    return asked_comparison(rest.replace("비율", " ")) if all(_in_percent(index, f) for f in pair) else (diff, ratio)
+
+
+def _compare_shape(plan: Plan, index: TableIndex, side: str, pair: list[dict[str, str]], refs: list[str],
+                   note: str | None) -> Built:
+    """The compare blocks of two cells (refs: the two codes of `side`, pair: their fixed codes) the question asks for:
+    one per units of the other, a level, a relative difference, or the difference and the ratio."""
+    if per := _per_unit(plan.question, index, side, plan.codes[side]):
+        return build.compare(refs, note=note, per=per)
+    labels = [index.axes[side].labels[c] for c in plan.codes[side]]
+    parsed = parse(index, plan.question)
+    said = [(*forms, *plan.said.get(c, ())) for c, forms in zip(plan.codes[side], _said(parsed, side, plan.codes[side]))]
+    reference = reference_index(plan.question, labels, [m.form for m in parsed.matches] + _table_words(index), said)
+    diff, ratio = _comparison_of(plan, index, pair, parsed.rest, reference)
+    # loop 8: "부산은 서울의 몇 퍼센트". Of cells already in % a percent names their unit, unless a ratio is asked.
+    in_percent = any((index.measure_of(ITEM_AXIS, f[ITEM_AXIS]) or (None,))[0] in ("%", "퍼센트")
+                     for f in pair if ITEM_AXIS in f)
+    if reference is not None and asks_level(parsed.rest) and (ratio or not in_percent):
+        return build.level(refs, reference, note)
+    # loop 9: "서울은 부산보다 몇 퍼센트 많아": the difference as a percent of the reference (not of cells in %,
+    # where a percent may be a difference in points)
+    if reference is not None and asks_relative(parsed.rest) and not in_percent:
+        return build.relative(refs, reference, note)
+    return build.compare(refs, reference, note, asked=diff or ratio, diff=diff or not ratio)
+
+
+NOT_ADDABLE = "묶음 합계: 더할 수 없는 값"  # the fill cannot help with it (analyze/node.py step_plan_fill_llm)
+
+
+def _check_addable(index: TableIndex, cells: list[Cell | None]) -> None:
+    """T3-79: a ten group is added only when every cell it has is a count (semantics.check_sum for one period, which
+    the engine runs again): a rate, an average or an unknown measure is left to the model."""
+    if any(c is not None and cell_measure(index.table, c)[1] not in COUNT_KINDS for c in cells):
+        raise Unresolved([NOT_ADDABLE])
 
 
 # loop 12: also "B의 몇 배" (the 의 the shared REFERENCE_AFTER reads as a reference only before 몇 배)
@@ -1497,7 +1881,7 @@ def _pairs_plan(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None
     if plan.type == "share":
         return build.share(refs[:1], refs[1], note)
     rest = parse(index, plan.question).rest
-    diff, ratio = asked_comparison(rest)
+    diff, ratio = _comparison_of(plan, index, sets, rest, plan.pair_reference)
     return build.compare(refs, plan.pair_reference, note, asked=diff or ratio)
 
 
@@ -1642,7 +2026,7 @@ def _two_ends(plan: Plan) -> tuple[str, str] | None:
 def _extreme_plan(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None) -> Built:
     if plan.over is None or (plan.over != PERIOD_AXIS and plan.over not in index.axes):
         raise Unresolved(["over"])  # the model fill can leave it open too
-    rest = parse(index, plan.question).rest
+    rest = _without_ordinals(parse(index, plan.question).rest, plan.ordinals)
     places = rank_places(rest)  # loop 4: not the ordinal of a label the question names
     changed = bool(CHANGE_ASKED.search(rest) or _GROWTH_WORDS.search(rest))
     if changed and plan.over != PERIOD_AXIS and not SHARE_WORDS.search(rest) and (ends := _two_ends(plan)):
@@ -1838,6 +2222,8 @@ def _targets_sum(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | Non
         raise Unresolved(problems)
     sets = [_with(fixed, side, c) for c in plan.codes[side]]
     period = _one_period(plan, lookup, sets)
+    if plan.group is not None:
+        _check_addable(index, lookup.cells([(f, period or "") for f in sets]))
     refs = _refs(lookup, [(f, period or "") for f in sets], problems)
     if problems:
         raise Unresolved(problems)
@@ -1914,7 +2300,8 @@ def to_query(plan: Plan, index: TableIndex, built: Built | None = None) -> StatQ
         return [index.axes[name].labels[c].strip() for c in plan.codes.get(name, []) if c in index.axes[name].labels]
 
     items = labels(ITEM_AXIS) if ITEM_AXIS in index.axes else []
-    side = next((n for n, named in plan.codes.items() if len(named) == 2), None) if plan.type == "compare" else None
+    side = (next((n for n, named in plan.codes.items() if len(named) == 2 and n != plan.group), None)
+            if plan.type == "compare" else None)
     filters = {n: labels(n)[0] for n in plan.codes if n not in (ITEM_AXIS, side) and len(labels(n)) == 1}
     over = {}
     if plan.type == "extreme" and plan.over and plan.over != PERIOD_AXIS:

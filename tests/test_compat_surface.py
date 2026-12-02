@@ -150,6 +150,11 @@ SURFACE: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kosis_chat.analyze.node", ("step_plan_fill_llm", "step_plan_write_llm", "step_event_lookup")),
     ("kosis_chat.analyze.schemas", ("PlanFillIn", "PlanFillOut", "PlanWriteIn", "PlanWriteOut", "EventLookupIn",
                                     "EventLookupOut")),
+    # T3-86: the pick after plan_rules (PlanPolicy.cond_fill)
+    ("kosis_chat.analyze.node", ("step_plan_pick", "PICK_KINDS", "LOG_CHARS")),
+    ("kosis_chat.analyze.schemas", ("PlanPickIn", "PlanPickOut")),
+    ("kosis_chat.analyze.pick", ("pick_values", "candidates", "apply", "reread", "doubts", "leftover_of", "KINDS", "RANK_KEY",
+                                 "SPAN", "VERSION", "SYSTEM_PROMPT")),
     ("kosis_chat.compose.node", ("step_compose_llm",)),
     ("kosis_chat.compose.schemas", ("ComposeLLMIn", "ComposeLLMOut")),
     ("kosis_chat.legacy.fallback", ("step_fallback_chatbot", "FallbackIn", "FallbackOut", "FALLBACK_PROMPT")),
@@ -268,6 +273,8 @@ SIGNATURES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("kosis_chat.render.node", "step_answer_final", ("inp", "res")),
     # T1-28 S3b: the model steps take the model as a keyword (llm=ModelAccess)
     ("kosis_chat.analyze.node", "step_plan_fill_llm", ("inp", "res", "llm", "build")),
+    ("kosis_chat.analyze.node", "step_plan_pick", ("inp", "res", "llm", "build")),  # T3-86
+    ("kosis_chat.analyze.pick", "pick_values", ("question", "index", "plan", "leftover", "llm")),
     ("kosis_chat.analyze.node", "step_plan_write_llm", ("inp", "res", "llm")),
     ("kosis_chat.analyze.node", "step_event_lookup", ("inp", "res", "llm")),
     ("kosis_chat.compose.node", "step_compose_llm", ("inp", "res", "llm")),
@@ -299,6 +306,8 @@ SIGNATURES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 KEYWORD_ONLY = {("kosis_chat.api", "summarize_stat"): {"settings", "client", "retry_interval", "llm"},
                 ("kosis_chat.analyze.node", "step_plan_rules"): {"build"},
                 ("kosis_chat.analyze.node", "step_plan_fill_llm"): {"llm", "build"},
+                ("kosis_chat.analyze.node", "step_plan_pick"): {"llm", "build"},
+                ("kosis_chat.analyze.pick", "pick_values"): {"called", "kinds", "log_chars", "made"},
                 ("kosis_chat.analyze.node", "step_plan_write_llm"): {"llm"},
                 ("kosis_chat.analyze.node", "step_event_lookup"): {"llm"},
                 ("kosis_chat.compose.node", "step_compose_llm"): {"llm"},
@@ -311,6 +320,9 @@ SETTINGS_FIELDS = ("backend", "serialization", "model_name", "temperature", "max
                    "base_url", "api_key_env", "thinking_level", "max_input_tokens")
 LLM_CONFIG_FIELDS = ("api_key", "model", "provider", "temperature", "max_tokens", "max_input_tokens", "timeout_seconds",
                      "base_url", "thinking_effort")  # plans/T1-28.md 입출력 계약
+# The fields Phase 3 builds a PlanPolicy with (backend/app/config.py stat_policy): T1-34, then T3-79's.
+PLAN_POLICY_FIELDS = ("confidence", "fallback", "plan_layout", "plan_llm", "group_sum",
+                      "fill_log", "today", "rank_totals", "cond_fill", "ask_kind", "json_plan", "json_checks")
 PIPELINE_MEMBERS = ("ask", "client", "org_id", "table", "prompt_version", "system_prompt", "answer_model",
                     "decision_metadata", "settings", "retry_interval")
 CONFTEST_NAMES = ("write_table", "household_rows", "pop_rows", "PARQUET_COLUMNS", "CATALOG_COLUMNS")
@@ -410,6 +422,13 @@ def test_llm_config_fields_and_config_shims():
             warnings.simplefilter("always")
             shim(*args)  # Phase 2 still calls them; they warn and keep working
         assert any(issubclass(w.category, DeprecationWarning) for w in caught), shim.__name__
+
+
+def test_plan_policy_fields():
+    from kosis_chat.schemas.resources import PlanPolicy
+
+    assert tuple(PlanPolicy.model_fields) == PLAN_POLICY_FIELDS
+    assert all(not f.is_required() for f in PlanPolicy.model_fields.values())
 
 
 def test_pipeline_members():

@@ -30,15 +30,19 @@ class ModelAccess:
     max_input_tokens: int | None = None
 
     def ask(self, name: str, system: str, user: str, model: type[BaseModel], *, called: bool,
-            **attributes) -> tuple[StructuredResult, LLMCall]:
+            max_tokens: int | None = None, **attributes) -> tuple[StructuredResult, LLMCall]:
         """One model step: wait first when a model answer came back already for this question (called), call, and
-        record the call as span `name` with the step's own attributes."""
+        record the call as span `name` with the step's own attributes. max_tokens (T3-79): this call's reply is capped
+        (LLMClient.limited); None: the client as it is."""
         started = time.perf_counter()
         slept = 0.0
         if called and self.retry_interval:  # a second call for the same question: stay under the rate limit
             time.sleep(self.retry_interval)
             slept = time.perf_counter() - started
-        result = ask_structured(self.client(), system, user, model, retry_interval=self.retry_interval,
+        client = self.client()
+        if max_tokens is not None:
+            client = client.limited(max_tokens)
+        result = ask_structured(client, system, user, model, retry_interval=self.retry_interval,
                                 max_input_tokens=self.max_input_tokens)
         call = LLMCall(
             name=name, started=started, ended=time.perf_counter(), model=self.model_name(), status=result.status,

@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from kosis_chat.analyze import prompts
+from kosis_chat.analyze import prompts, rules
 from kosis_chat.analyze.rules import PERIOD_AXIS, Plan
 from kosis_chat.judge.question import Axis, TableIndex, label_forms, squash
 
@@ -120,7 +120,7 @@ def apply(plan: Plan, fill: AnalyzeFill, index: TableIndex) -> tuple[Plan, list[
             # "T10=출생건수 (명)": ["2025"] — the category's code written as the key; or codes filed under a made-up name
             moved = _move([name, *chosen], asked or list(index.axes), index) if name != PERIOD_AXIS else {}
             for target, found in moved.items():
-                if len(codes.get(target, [])) != 1:
+                if len(codes.get(target, [])) != 1 and not _grouped(plan, target):
                     codes[target] = found
             if not moved:
                 ignored.append(f"분류 없음 {name}")
@@ -135,7 +135,7 @@ def apply(plan: Plan, fill: AnalyzeFill, index: TableIndex) -> tuple[Plan, list[
                 problems.append(f"'{c}'은(는) {name} 목록에 없는 값입니다. 목록에서 '=' 앞의 코드를 씁니다.")
             elif code not in valid:
                 valid.append(code)
-        if valid and len(codes.get(name, [])) != 1:
+        if valid and len(codes.get(name, [])) != 1 and not _grouped(plan, name):
             codes[name] = valid
     for name in asked:
         if not codes.get(name) or (len(plan.codes.get(name, [])) > 1 and codes[name] == plan.codes[name]):
@@ -147,6 +147,53 @@ def apply(plan: Plan, fill: AnalyzeFill, index: TableIndex) -> tuple[Plan, list[
     filled = plan.model_copy(update={"codes": codes, "over": over, "pick": plan.pick or fill.pick, "type": kind,
                                      "unresolved": []})
     return filled, ignored, problems
+
+
+def _grouped(plan: Plan, name: str) -> bool:
+    """T3-79: the rules' codes of a plan with a ten group (the group and what it is compared over) are kept."""
+    return plan.group is not None and bool(plan.codes.get(name))
+
+
+def changes_plan(rule: Plan, said: AnalyzeFill, placed: Plan, index: TableIndex) -> bool:
+    """T3-79 (an age the rules could not read): a fault of the fill (apply's problems) may have changed what the placed plan answers: a name that is no
+    category (the choice filed under it is lost), a category the fill left without any code that exists, or a category
+    the rules left open that still has no choice. Not a period among the codes (code reads the periods), an unknown
+    code beside one that stands, a ranked category, or the two codes the rules narrowed a category to when they are
+    the two a comparison compares."""
+    asked = asked_axes(rule, index)
+    for name, chosen in said.codes.items():
+        axis = index.axes.get(name)
+        if axis is None:
+            if name != PERIOD_AXIS and not _move([name, *chosen], asked or list(index.axes), index):
+                return True
+        elif any(resolve_code(axis, c) is None for c in chosen) and not placed.codes.get(name) and name != placed.over:
+            return True
+    for name in asked:
+        codes, narrowed = placed.codes.get(name, []), rule.codes.get(name, [])
+        if name == placed.over or (codes and not (len(narrowed) > 1 and codes == narrowed)):
+            continue
+        if not (codes and placed.type == "compare" and len(codes) == 2):
+            return True
+    return False
+
+
+def _chosen(said: AnalyzeFill, name: str, asked: list[str], index: TableIndex) -> set[str]:
+    """The codes of a category a reply chose, filed under its name or under a wrong one (_move)."""
+    out: set[str] = set()
+    for key, chosen in said.codes.items():
+        if key == name:
+            out |= {code for c in chosen if (code := resolve_code(index.axes[name], c)) is not None}
+        elif key not in index.axes and key != PERIOD_AXIS:
+            out |= set(_move([key, *chosen], asked or list(index.axes), index).get(name, []))
+    return out
+
+
+def falls_to_total(rule: Plan, first: AnalyzeFill, again: AnalyzeFill, index: TableIndex) -> bool:
+    """T3-79 (an age the rules could not read): told its faults, the reply chose the total of a category the rules left open, which its first reply
+    had not chosen: the fault is gone, the condition may be too."""
+    asked = asked_axes(rule, index)
+    return any((total := rules._total(index, name)) is not None and total in _chosen(again, name, asked, index)
+               and total not in _chosen(first, name, asked, index) for name in asked)
 
 
 def _move(chosen: list[str], axes: list[str], index: TableIndex) -> dict[str, list[str]]:

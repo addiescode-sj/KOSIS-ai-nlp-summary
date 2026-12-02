@@ -104,6 +104,8 @@ class StatState(BaseModel):
     plan: Any = None  # analyze.rules.Plan: the plan computed (the rules', the fill's, or the model's query_plan)
     built: Any = None  # analyze.schemas.Built, None until a plan is placed
     unresolved: SkipValidation[list[str] | None] = None
+    doubts: SkipValidation[list[str]] = Field(default_factory=list)  # T1-34: what a suspect rules' plan says (caveat texts)
+    hints: SkipValidation[list[str]] = Field(default_factory=list)  # T1-34: what the rules could not read, for the model
     computed: Any = None  # compute.schemas.Computed (set early by plan_write_llm, which computes its own plan)
     clarify: Any = None  # compute.resolve.NeedsClarify (plan_write_llm's ask-back)
     query: Any = None  # kosis_ai.schemas.StatQuery

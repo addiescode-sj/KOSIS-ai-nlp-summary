@@ -26,7 +26,8 @@ _REQUIRED = object()
 # Read from the dataclasses as they were before S1b (judge/answerability.py, judge/question.py, compute/analyze.py,
 # compute/build.py, llm/analyze_plan.py, compute/engine.py, compute/context.py, compute/resolve.py).
 # Fields added after S1b go at the end with a default (Phase 1 loop: Plan.pairs and Plan.pair_reference in loop 5,
-# Match.parts in loop 7).
+# Match.parts in loop 7; T3-79: Plan.group and Plan.said; T3-82: Plan.dated and Parsed.dated;
+# T3-84: Plan.rank_totals; T3-87: Plan.ordinals and Plan.ask_kind).
 MODELS = (
     (judge_schemas, "Verdict", "kosis_chat.judge.answerability",
      {"outcome": _REQUIRED, "rule": None, "refusal": None, "clarify_question": "", "clarify_options": (),
@@ -38,11 +39,12 @@ MODELS = (
     (judge_schemas, "Match", "kosis_chat.judge.question",
      {"axis": _REQUIRED, "code": _REQUIRED, "label": _REQUIRED, "form": _REQUIRED, "exact": _REQUIRED, "parts": ()}, True),
     (judge_schemas, "Parsed", "kosis_chat.judge.question",
-     {"question": _REQUIRED, "periods": _REQUIRED, "matches": _REQUIRED, "rest": _REQUIRED, "words": ()}, False),
+     {"question": _REQUIRED, "periods": _REQUIRED, "matches": _REQUIRED, "rest": _REQUIRED, "words": (), "dated": None}, False),
     (analyze_schemas, "Plan", "kosis_chat.compute.analyze",
      {"question": _REQUIRED, "type": _REQUIRED, "codes": _REQUIRED, "periods": _REQUIRED, "over": None, "pick": None,
       "missing_years": [], "default_applied": {}, "unresolved": [], "pattern": None, "groups": [], "events": [],
-      "pairs": [], "pair_reference": None, "candidates": []}, False),
+      "pairs": [], "pair_reference": None, "candidates": [], "group": None, "said": {}, "dated": False,
+      "rank_totals": False, "ordinals": [], "ask_kind": False}, False),
     (analyze_schemas, "TermSteps", "kosis_chat.compute.build",
      {"cells": _REQUIRED, "value": _REQUIRED, "total": None, "agg": None, "periods": ("", "")}, True),
     (analyze_schemas, "Built", "kosis_chat.compute.build",
@@ -178,6 +180,22 @@ def test_refuse_builds_the_final_refusal():
     verdict = refuse("causal", "causal")
     assert verdict.outcome == "refused" and verdict.rule == "causal" and verdict.final
     assert verdict.refusal.reason == "causal" and verdict.refusal.message
+
+
+def test_the_pick_models_are_boundary_models():
+    """T3-86: the plan, its blocks and the pairs are kept as passed; the mode is one of two; the defaults are no pick."""
+    a = analyze_schemas
+    rule, default = a.Plan("q", "value", {}, []), {"period": "latest (2024)"}
+    inp = a.PlanPickIn(rule=rule, mode="full", default_applied=default)
+    assert inp.rule is rule and inp.default_applied is default and inp.built is None and inp.unresolved == []
+    assert (inp.group_sum, inp.today, inp.rank_totals, inp.called, inp.log) == (False, None, False, False, False)
+    assert inp.ask_kind is False  # T3-87
+    with pytest.raises(ValidationError):
+        a.PlanPickIn(rule=rule, mode="off")
+    out = a.PlanPickOut(plan=rule, route="kept")
+    assert out.plan is rule and (out.built, out.done, out.calls, out.meta) == (None, None, [], {})
+    with pytest.raises(ValidationError):
+        a.PlanPickOut(plan=rule, route="built")
 
 
 def test_unknown_keyword_is_rejected_like_a_dataclass():

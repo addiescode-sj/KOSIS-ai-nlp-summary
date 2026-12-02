@@ -305,6 +305,11 @@ def asks_ratio_noun(rest: str) -> bool:
     return not ASKS_RATIO.search(other) and not ASKS_DIFF.search(other) and not CHANGE_ASKED.search(rest)
 
 
+# A share or a rate asked in words (T1-36; was analyze/write.py SHARE_ASKED, which re-exports it). T3-87: confidence.rate_hint
+# reads it too.
+SHARE_ASKED = re.compile(r"비율|비중|구성비|퍼센트|%|몇\s*프로")
+
+
 # Loop 9: words that compare two values by more / less (the comparatives of MULTI_DIFF: 많, 적, 높, 낮, 크, 작, 넘, 모자,
 # 덜), apart from the nouns of a difference (차이, 격차, 빼다).
 _MORE_LESS = re.compile(_COMPARATIVE)
@@ -376,6 +381,17 @@ RANK_WORDS = re.compile(r"상위|하위|순위|번\s*째|(?:첫|둘|셋|넷|다�
 # Loop 15: an ordinal word ('첫째', '둘째', '다섯째'), built from the count words above, at the start of a name
 # ('둘째아', '넷째아 이상'): group 1 the ordinal.
 ORDINAL_NAME = re.compile(r"^((?:" + "|".join(sorted(_COUNT_WORDS, key=len, reverse=True)) + r")째)")
+
+
+# T3-87 (PlanPolicy.ask_kind): one place said with its number and its word, on squashed text: '1순위', '첫번째', '둘째', '2위',
+# '3등'. Not one of several ('1~3순위', '1순위까지', '1+2순위') nor a grade ('1등급').
+ORDINAL = re.compile(rf"(?<!\d)(?<!열)(?<![\d위째등][~∼\-,·+/])(?:{_COUNT}(번째|째)|(\d+)(순위|위|등))"
+                     r"(?!급|분|부터|까지|이내|안|권|이상|이하|[~∼\-,·+/]\d)")
+
+
+def ordinal_of(m: re.Match) -> tuple[int, str]:
+    """What an ORDINAL match says: its number and its word ('첫번째' and '1번째' are one; '1순위' and '1위' are not)."""
+    return (count_of(m.group(1)), m.group(2)) if m.group(1) else (int(m.group(3)), m.group(4))
 
 
 def count_of(word: str) -> int:

@@ -6,6 +6,10 @@
                                                                       -(unplaced)-> plan_write_llm
              plan_write_llm -(placed)-> compute  -(clarify)-> answer_final  -(failed)-> fallback_chatbot -> END
                             -(refused: failed on a file-backed table, which the fallback cannot read)-> answer_final
+             T1-34 P1-b (PlanPolicy, off by default): plan_rules -(suspect)-> plan_write_llm -(rules)-> compute
+             T3-86 (PlanPolicy.cond_fill, off by default): plan_rules also pairs the words the rules could not read with
+                            names of the table (at most one model call inside the node); the same routes lead on
+             T3-87 (PlanPolicy.ask_kind "full", off by default): plan_fill_llm -(suspect)-> plan_write_llm -(rules)-> compute
              compute -(ok)-> caveats  -(refused)-> answer_final -> END
              caveats -> compose_llm -(verify)-> verify -(ok)-> compose_done
                                                        -(retry)-> compose_llm   (the one loop, D3: COMPOSE_MAX_ATTEMPTS)
@@ -93,11 +97,16 @@ def build_graph(resources: StatResources, node_overrides: Mapping[str, Callable[
 
     g.add_edge(START, "judge")
     g.add_conditional_edges("judge", _route, {"final": "answer_final", "plan": "plan_rules"})
-    g.add_conditional_edges("plan_rules", _route, {"built": "compute", "unresolved": "plan_fill_llm"})
-    g.add_conditional_edges("plan_fill_llm", _route, {"built": "compute", "unplaced": "plan_write_llm"})
+    # "suspect" (T1-34 P1-b, PlanPolicy.confidence "model"; T3-86, cond_fill: a ranking or an item left open): a placed
+    # plan in doubt goes to the model's own plan
+    g.add_conditional_edges("plan_rules", _route, {"built": "compute", "unresolved": "plan_fill_llm",
+                                                   "suspect": "plan_write_llm"})
+    g.add_conditional_edges("plan_fill_llm", _route, {"built": "compute", "unplaced": "plan_write_llm",
+                                                      "suspect": "plan_write_llm"})  # T3-87: a rate asked, not computed
     g.add_conditional_edges("plan_write_llm", _route,
                             {"placed": "compute", "clarify": "answer_final", "failed": "fallback_chatbot",
-                             "refused": "answer_final"})  # refused: a failed plan on a file-backed table
+                             "refused": "answer_final",  # refused: a failed plan on a file-backed table or policy "refuse"
+                             "rules": "compute"})  # rules: the model's plan failed for a suspect plan, the rules' answers
     g.add_edge("fallback_chatbot", END)
     g.add_conditional_edges("compute", _route, {"ok": "caveats", "refused": "answer_final"})
     g.add_edge("caveats", "compose_llm")

@@ -66,8 +66,9 @@ def _route(state: StatState) -> str:
 
 def plan_multi_node(res: MultiResources) -> Callable:
     def plan_multi_llm(state: StatState, runtime) -> dict:
-        written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=called_before(state.records)), res,
-                                      llm=_ctx(runtime).llm)
+        ctx = _ctx(runtime)
+        written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=called_before(state.records),
+                                                  layout=ctx.policy.plan_layout), res, llm=ctx.planner)
         out = {"records": list(written.calls), "meta": written.meta, "step_route": written.route}
         if written.route == "placed":
             placed = written.placed

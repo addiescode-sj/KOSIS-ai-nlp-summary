@@ -34,13 +34,29 @@ from kosis_chat.llm.providers import build_client
 from kosis_chat.prepare.schemas import TableInput
 from kosis_chat.render.node import causal_note
 from kosis_chat.schemas.answer import Answer
-from kosis_chat.schemas.resources import LLMConfig, MultiResources, StatResources, load_resources
+from kosis_chat.schemas.resources import LLMConfig, MultiResources, PlanPolicy, StatResources, load_resources
 
 VERSION = compose.VERSION
 # Kept by name for callers of the old pipeline module (T1-28 S3b): FALLBACK_PROMPT is legacy/fallback.py's,
 # add_usage graph/legacy.py's, _llm_attributes graph/spans.py llm_attributes.
 _llm_attributes = llm_attributes
 _causal_note = causal_note  # T1-28 S3a: moved to render/node.py (the same function)
+
+
+def _plan_access(owner) -> ModelAccess | None:
+    """The planning steps' model access when the pipeline's PlanPolicy names a model (T1-34 P1-b), else None (those
+    steps then use the pipeline's model). The client is built on first use, as the pipeline's own is."""
+    config = owner.policy.plan_llm
+    if config is None:
+        return None
+
+    def client() -> LLMClient:
+        if owner._plan_client is None:
+            owner._plan_client = build_client(config)
+        return owner._plan_client
+
+    return ModelAccess(client=client, model_name=lambda: config.model, retry_interval=owner.retry_interval,
+                       max_input_tokens=config.max_input_tokens)
 
 
 class StatPipeline:
@@ -60,7 +76,10 @@ class StatPipeline:
         retry_interval: float = 0.0,
         fallback_scope: str = "auto",
         llm: LLMConfig | None = None,
+        policy: PlanPolicy | None = None,
     ) -> None:
+        self.policy = policy or PlanPolicy()  # T1-34 P1-b: the default is the behaviour before it
+        self._plan_client: LLMClient | None = None
         # llm (T1-28 S2c): the injected model; a Settings alone is the Phase 2 shim (its key from the shell env).
         self.settings = settings or (settings_from_llm(llm) if llm is not None else load_settings())
         self.llm = llm
@@ -132,10 +151,11 @@ class StatPipeline:
         MultiStatPipeline.ask does (on a table in memory the fallback's failed call ends the same way at api)."""
         llm = self._model_access()
         started = time.perf_counter()
-        context = StatContext(llm=llm, chatbot=lambda: self.fallback, build=build_plan)  # this module's: tests swap it
+        context = StatContext(llm=llm, chatbot=lambda: self.fallback, build=build_plan,  # this module's: tests swap it
+                              policy=self.policy, plan_llm=_plan_access(self))
         state = run(self.graph, question, context=context, meta={**self.decision_metadata, "route": "rules"},
                     started=started, golden_scope=golden_scope)
-        if self.table.file_backed:
+        if self.table.file_backed or self.policy.fallback == "refuse":
             failed = [state.meta.get(k) for k in ("plan_status", "plan_retry_status")
                       if state.meta.get(k) in (STATUS_TIMEOUT, STATUS_API_ERROR, STATUS_INPUT_TOO_LONG)]
             if failed and state.meta.get("route") == "llm_plan+failed":
@@ -155,9 +175,11 @@ class MultiStatPipeline:
 
     def __init__(self, tables: list[TableInput] | list[StatResources], client: LLMClient | None = None,
                  settings: Settings | None = None, org_ids: list[str | None] | None = None,
-                 retry_interval: float = 0.0, llm: LLMConfig | None = None) -> None:
+                 retry_interval: float = 0.0, llm: LLMConfig | None = None, policy: PlanPolicy | None = None) -> None:
         self.settings = settings or (settings_from_llm(llm) if llm is not None else load_settings())
         self.llm = llm
+        self.policy = policy or PlanPolicy()  # T1-34 P1-b: plan_layout and plan_llm apply to the multi-table plan
+        self._plan_client: LLMClient | None = None
         self._client: LLMClient | None = client
         org_ids = org_ids or [None] * len(tables)
         prepared = [t if isinstance(t, StatResources) else load_resources(t, o) for t, o in zip(tables, org_ids, strict=True)]
@@ -199,7 +221,7 @@ class MultiStatPipeline:
         from kosis_chat.graph.multi import run_multi
 
         started = time.perf_counter()
-        context = StatContext(llm=self._model_access())
+        context = StatContext(llm=self._model_access(), policy=self.policy, plan_llm=_plan_access(self))
         state = run_multi(self.graph, question, context=context,
                           meta={**self.decision_metadata, "route": "rules"}, started=started)
         # the model could not be reached (not a reply in the wrong format, which is answered as a refusal)
