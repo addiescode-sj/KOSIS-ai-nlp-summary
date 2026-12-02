@@ -13,12 +13,12 @@ from kosis_chat.schemas.resources import MultiResources, StatResources
 def step_judge(inp: JudgeIn, res: StatResources) -> JudgeOut:
     """Run the judge rules (judge/rules.py, first match decides) on the question against the whole table.
 
-    In: JudgeIn(question)
+    In: JudgeIn(question, today)
     Out: JudgeOut(verdict, route "final" = refused / ask-back by the rules, "plan" = go on to the analysis)
     Side effects: none (reads resources.table and resources.index; fills the table's lookup caches)
     Node: judge (span "judge")
     """
-    verdict = judge(inp.question, res.table, res.index)
+    verdict = judge(inp.question, res.table, res.index, inp.today)
     return JudgeOut(verdict=verdict, route="final" if verdict.final else "plan")
 
 

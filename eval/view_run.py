@@ -63,7 +63,7 @@ const fill = (id, vals) => { const el = document.getElementById(id); [...new Set
 fill('ft', D.rows.map(r => r.type)); fill('fr', D.rows.map(r => r.route)); fill('fs', D.rows.flatMap(r => r.failed));
 const COLORS = {'judge': '#6b7280', 'analyze.rules': '#2563eb', 'analyze.llm_fill': '#7c3aed', 'compute': '#059669',
   'compose': '#d97706', 'verify': '#0891b2', 'template': '#94a3b8', 'fallback_chatbot': '#db2777',
-  'analyze.llm_fill_retry': '#a78bfa', 'analyze.llm_plan': '#9333ea', 'analyze.llm_plan_retry': '#c084fc', 'event_lookup': '#ca8a04'};
+  'analyze.llm_pick': '#4f46e5', 'analyze.llm_fill_retry': '#a78bfa', 'analyze.llm_plan': '#9333ea', 'analyze.llm_plan_retry': '#c084fc', 'event_lookup': '#ca8a04'};
 const color = n => COLORS[n] || '#999';
 const swatch = n => `<i style="background:${color(n)}"></i>`;
 const attrs = a => Object.entries(a).map(([k, v]) => `${esc(k)} = ${esc(JSON.stringify(v))}`).join('<br>') || '-';

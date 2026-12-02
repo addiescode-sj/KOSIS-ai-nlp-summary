@@ -37,6 +37,7 @@ from kosis_ai.schemas import StatAnswer  # isort: skip
 DECISION_KEYS = frozenset({
     "pipeline", "outcome_origin", "numbers_origin", "defaults_origin", "route",  # every answer
     "unresolved", "fill", "fill_status", "fill_retry", "fill_retry_status", "unresolved_after_fill",  # plan_fill_llm
+    "pick",  # plan_rules with PlanPolicy.cond_fill (T3-86)
     "event_lookup", "plan", "plan_status", "plan_problems", "plan_retry", "plan_retry_status",  # plan_write_llm
     "plan_retry_problems",
     "type", "pattern",  # the plan computed ("plan" too: the v3 plan code computed)

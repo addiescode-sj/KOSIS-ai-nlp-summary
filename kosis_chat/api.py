@@ -40,7 +40,7 @@ from kosis_chat.prepare.node import _catalog_row, content_hash, table_input
 from kosis_chat.schemas.answer import Answer
 from kosis_chat.render.source import org_id_from_table_path
 from kosis_chat.schemas.io import ParquetTable, StatInput, StatOptions, StatOutput
-from kosis_chat.schemas.resources import LLMConfig
+from kosis_chat.schemas.resources import LLMConfig, PlanPolicy
 
 from kosis_ai import paths  # isort: skip
 from kosis_ai.schemas import StatAnswer  # isort: skip
@@ -63,13 +63,14 @@ def table_path(table_id: str) -> Path:
 
 
 def _build(path: Path, settings: Settings | None, client: LLMClient | None, retry_interval: float = 0.0,
-           llm: LLMConfig | None = None) -> StatPipeline:
+           llm: LLMConfig | None = None, policy: PlanPolicy | None = None) -> StatPipeline:
     # Deprecated for callers outside this module (Phase 2 evals/trace.py): use summarize_stat_run. Signature kept.
     # adapters open the file (read_parquet + tables.csv), prepare converts; StatPipeline cleans and indexes once
     # (kosis_chat/schemas/resources.py). T1-28 S2. The client is built on first use from llm or settings (S2c).
     table = load_table(path)
+    extra = {"policy": policy} if policy is not None else {}  # T1-34 P1-b; left out when not given, as before
     return StatPipeline(table, client=client, settings=settings, org_id=org_id_from_table_path(path, table.meta.tbl_id),
-                        retry_interval=retry_interval, llm=llm)
+                        retry_interval=retry_interval, llm=llm, **extra)
 
 
 @lru_cache(maxsize=16)
@@ -85,11 +86,18 @@ def _cached_llm(path: Path, llm: LLMConfig, retry_interval: float) -> StatPipeli
     return _build(path, None, None, retry_interval, llm=llm)
 
 
+@lru_cache(maxsize=16)
+def _cached_policy(path: Path, llm: LLMConfig, retry_interval: float, policy: PlanPolicy) -> StatPipeline:
+    """_cached_llm for a caller that also injects a PlanPolicy (T1-34 P1-b; frozen, hashable)."""
+    return _build(path, None, None, retry_interval, llm=llm, policy=policy)
+
+
 def _clear_all() -> None:
     """_cached.cache_clear() also drops the LLMConfig pipelines and the file stamps (Phase 2 tests reset the workspace
     with it); it does not touch StatModule caches (each module owns its own)."""
     _cached.__wrapped_clear__()
     _cached_llm.cache_clear()
+    _cached_policy.cache_clear()
     with _STAMP_LOCK:
         _STAMPS.clear()
 
@@ -136,12 +144,19 @@ def summarize_stat(question: str, table_id: str, *, settings: Settings | None = 
 
 def summarize_stat_run(question: str, table_id: str, *, settings: Settings | None = None,
                        client: LLMClient | None = None, retry_interval: float = 0.0,
-                       llm: LLMConfig | None = None) -> StatOutput:
-    """summarize_stat with the chart (ChartSpec) and the spans: the same arguments, errors and answer (T1-28 S5)."""
+                       llm: LLMConfig | None = None, policy: PlanPolicy | None = None) -> StatOutput:
+    """summarize_stat with the chart (ChartSpec) and the spans: the same arguments, errors and answer (T1-28 S5).
+
+    policy (T1-34 P1-b): how the plan is chosen (kosis_chat.schemas.resources.PlanPolicy); None = as before."""
     path = table_path(table_id)
     if client is None:
         _check_fresh(path)
-    if llm is None:  # the calls as before S2c (tests monkeypatch _build and _cached with these arguments)
+    if policy is not None:
+        if llm is not None and client is None and settings is None:
+            bot = _cached_policy(path, llm, retry_interval, policy)
+        else:
+            bot = _build(path, settings, client, retry_interval, llm=llm, policy=policy)
+    elif llm is None:  # the calls as before S2c (tests monkeypatch _build and _cached with these arguments)
         bot = _cached(path, settings, retry_interval) if client is None else _build(path, settings, client, retry_interval)
     elif client is None and settings is None:
         bot = _cached_llm(path, llm, retry_interval)
@@ -152,13 +167,13 @@ def summarize_stat_run(question: str, table_id: str, *, settings: Settings | Non
 
 def summarize_stats_run(question: str, table_ids: list[str], *, client: LLMClient | None = None,
                         retry_interval: float = 0.0, llm: LLMConfig | None = None,
-                        settings: Settings | None = None) -> StatOutput:
+                        settings: Settings | None = None, policy: PlanPolicy | None = None) -> StatOutput:
     """summarize_stat_run over two or three tables.csv keys read together (T1-30); one key is summarize_stat_run.
 
     Not cached (eval/multi_dev.py builds one pipeline per question); the first key is the answer's source."""
     if len(table_ids) == 1:
         return summarize_stat_run(question, table_ids[0], settings=settings, client=client,
-                                  retry_interval=retry_interval, llm=llm)
+                                  retry_interval=retry_interval, llm=llm, **({"policy": policy} if policy is not None else {}))
     tables, org_ids = [], []
     for table_id in table_ids:
         path = table_path(table_id)
@@ -166,7 +181,7 @@ def summarize_stats_run(question: str, table_ids: list[str], *, client: LLMClien
         tables.append(table)
         org_ids.append(org_id_from_table_path(path, table.meta.tbl_id))
     bot = MultiStatPipeline(tables, client=client, settings=settings, org_ids=org_ids, retry_interval=retry_interval,
-                            llm=llm)
+                            llm=llm, **({"policy": policy} if policy is not None else {}))
     return _output(question, bot.ask(question), org_ids[0], "+".join(table_ids))
 
 

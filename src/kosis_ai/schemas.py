@@ -698,7 +698,9 @@ class ChartSpec(Contract):
 # A number as the grader reads it (eval/grade.py); public as NUMBER for kosis_chat/shared/patterns.py (T1-28 S2b).
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _NUMBER = NUMBER
-_PERIOD_AFTER = re.compile(r"\s*(?:년|월|분기|반기)")
+# T1-34: also a number of a list or a range of periods that names its unit once at the end ('1993·2003년은 표에 없습니다',
+# '2016~2019년')
+_PERIOD_AFTER = re.compile(r"(?:\s*[·,~∼\-]\s*\d+)*\s*(?:년|월|분기|반기)")
 
 
 def _caveat_numbers(text: str, result: StatResult) -> list[str]:

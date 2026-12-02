@@ -6,6 +6,7 @@ A light parser for the rules in answerability.py until T1-06 builds a StatQuery 
 from __future__ import annotations
 
 import re
+from datetime import date
 from functools import lru_cache
 
 from kosis_chat.config import PROJECT_ROOT
@@ -191,9 +192,70 @@ def _earlier(single: str, text: str, words: str, labels: tuple[str, ...] = ()) -
     return f"{total // 12}{total % 12 + 1:02d}"
 
 
-def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...] = ()) -> Periods:
+# T3-82 (PlanPolicy.today): a year said from today ("올해", "작년", "재작년", "내년", "3년 전"); not inside another word
+# ("제작년도"), not "2년 전국", not the year of an implied period ("작년 동월", PREVIOUS_SAME_MONTH).
+FROM_TODAY = re.compile(
+    r"(?:(?<![가-힣])|(?<=[과와랑]))(?:(?P<this>올해|금년)|(?P<two>재작년)|(?P<last>작년|지난\s*해(?![외안]))|(?P<next>내년))"
+    r"|(?<![\d~\-])(?P<n>\d{1,2})\s*년\s*전(?=에|의|과|와|보다|하고|은|는|이|도|대비|부터|까지|[\s,.?!]|$)")
+_SAME_MONTH_AFTER = re.compile(r"\s*(?:의\s*)?(?:동월|같은\s*달|동기|같은\s*기간)")
+# After the only such year: what the question compares with ("작년 대비", "작년과", "작년의 몇 배"), or one end of a range.
+_BASE_AFTER = re.compile(r"도?(?:보다|과|와|하고|이랑|랑|부터|까지)|도?\s*(?:대비|에?\s*비해|에?\s*비하|의\s*(?:몇|\d+)\s*배|이전)")
+_AGAINST = re.compile(r"도?\s*(?:보다|대비|에?\s*비해|에?\s*비하)")  # said of every such year: nothing is the subject
+_TWO_DIGIT_YEAR = re.compile(r"(?<!\d)\d{2}\s*년(?!\s*(?:전|간|동안|째|차|이상|이하|미만|초과|넘))")  # a base year of its own
+_YEAR_BASE = re.compile(r"(?:19|20)\d{2}\s*년?\s*(?:을|를)?\s*기준")
+
+
+def _from_today(question: str, rest: str, labels: tuple[str, ...], index: TableIndex, today: date
+                ) -> tuple[Periods, str | None] | None:
+    """T3-82: (the periods, the question with its years written out) when the question's years are said from today and
+    the table holds every period they come to; None (read as without a date) when it says none, names a year of its
+    own ("2023년 기준 작년"), only says what something is compared with ("작년 대비"), the table lacks one of them, or
+    has only the months or quarters of a year said whole. Two years said side by side ("작년과 재작년", "올해는 작년보다")
+    are both years. A word of the table's own names ("5년 전 거주지별") is not one.
+
+    Beside a year of its own only the year before last is read ("2025년은 재작년과"), which is not the year before that
+    year; the text is None when another year said from today is left unread."""
+    plain = asked_periods(question, rest, labels)
+    if plain.recent_n or _TWO_DIGIT_YEAR.search(question) or (plain.explicit and _YEAR_BASE.search(question)):
+        return None
+    items = index.axes[ITEM_AXIS].labels.values() if ITEM_AXIS in index.axes else ()
+    names = [*labels, *(squash(n) for n in (getattr(index.table.meta, "tbl_nm", "") or "", *index.axes, *items))]
+    back = {"this": 0, "last": 1, "two": 2, "next": -1}
+    hits: list[tuple[re.Match, int]] = []
+    for m in FROM_TODAY.finditer(question):
+        if _SAME_MONTH_AFTER.match(question, m.end()) or any(squash(m.group(0)) in name for name in names):
+            continue
+        hits.append((m, today.year - (int(m.group("n")) if m.lastgroup == "n" else back[m.lastgroup])))
+    said = len(hits)
+    if plain.explicit:
+        hits = [(m, year) for m, year in hits if m.lastgroup == "two"]
+    years = {year for _, year in hits}
+    if not years:
+        return None
+    if not plain.explicit and (all(_AGAINST.match(question, m.end()) for m, _ in hits) or (
+            len(years) == 1 and any(_BASE_AFTER.match(question, m.end()) for m, _ in hits))):
+        return None
+    if not all(index.year_ok(str(year)) for year in years):
+        return None
+    text = question
+    for m, year in reversed(hits):
+        text = f"{text[:m.start()]}{year}년{text[m.end():]}"
+    for word, year in sorted({(squash(m.group(0)), year) for m, year in hits}, key=lambda x: -len(x[0])):  # 재작년 before 작년
+        rest = re.sub(re.escape(word) + rf"(?!{_SAME_MONTH_AFTER.pattern})", f"{year}년", rest)
+    periods = asked_periods(text, rest, labels, strict=True)
+    # a whole year is a period of the table itself: the months of a year said so are not added or listed unasked
+    held = (all(s in index.periods for s in periods.singles)
+            and all(any(in_range(p, a, b) for p in index.periods) for a, b in periods.ranges))
+    return (periods, text if len(hits) == said else None) if periods.explicit and held else None
+
+
+def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...] = (), strict: bool = False) -> Periods:
     """The periods a question names. rest: the question without the labels it names (Parsed.rest), where the words
-    for the period right before a named one are read; labels: the squashed labels it names."""
+    for the period right before a named one are read; labels: the squashed labels it names. strict (T3-82, a question
+    read with a date): the year before last ("재작년") is not read as last year."""
+    words = question if rest is None else rest
+    if strict:
+        words = words.replace("재작년", " ")
     text = _COHORT.sub(" ", question)  # "1985년생" is a cohort label, not a period
     text, event_singles, event_ranges, events, event_at = _event_periods(text)
     singles: list[str] = []
@@ -226,8 +288,7 @@ def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...
     before = _YEARS_BEFORE.search(text)
     # "10년 전과 비교해서 2025년", "2024년 3월 전월 대비", "2023년은 작년보다": the earlier period is implied (loop 5:
     # was "N년 전" of a year only)
-    if len(singles) == 1 and (not ranges or before) and (earlier := _earlier(singles[0], text, question if rest is None else rest,
-                                                                 labels)):
+    if len(singles) == 1 and (not ranges or before) and (earlier := _earlier(singles[0], text, words, labels)):
         singles.insert(0, earlier)
     recent_n = _RECENT_N.search(question)
     return Periods(
@@ -236,7 +297,7 @@ def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...
         recent_n=int(recent_n.group(1)) if recent_n else None,
         recent=bool(_RECENT.search(question)),
         spans=tuple(spans),
-        previous=bool(_PREVIOUS_YEAR.search(question)),
+        previous=bool(_PREVIOUS_YEAR.search(question.replace("재작년", " ") if strict else question)),
         before=int(before.group(1)) if before and len(singles) == 2 else None,
         events=tuple(events),
     )
@@ -734,6 +795,10 @@ def _said_alone(form: str, question: str, before: str) -> bool:
     return False
 
 
+def _starts_word(form: str, question: str) -> bool:
+    return re.search(rf"(?<![가-힣]){re.escape(form)}", question) is not None
+
+
 def match_labels(index: TableIndex, question: str) -> list[Match]:
     q = squash(question)
     spans = name_spans(index, question)
@@ -754,7 +819,9 @@ def match_labels(index: TableIndex, question: str) -> list[Match]:
             def seen(f: str) -> bool:
                 return _found(f, question, q, short) and _outside_names(f, q, spans)
 
-            hit = next((f for f in sorted(exact, key=len, reverse=True) if seen(f)), None)
+            # forms of one length: the one said at a word's start first ('여성' before the '여자' of "참여자"), then by its
+            # letters, never by the set's order (the hash seed of the process)
+            hit = next((f for f in sorted(exact, key=lambda f: (-len(f), not _starts_word(f, question), f)) if seen(f)), None)
             if hit:
                 found.append(Match(axis.name, code, label, hit, True))
                 continue
@@ -960,7 +1027,9 @@ def _dedupe(found: list[Match], q: str | None = None) -> list[Match]:
 # ---------------------------------------------------------------- the parsed question
 
 
-def parse(index: TableIndex, question: str) -> Parsed:
+def parse(index: TableIndex, question: str, today: date | None = None) -> Parsed:
+    """The question read against the table. today (T3-82, PlanPolicy.today): the date the years said from today are
+    counted from (_from_today); None: they are not read as years, as before it."""
     matches = match_labels(index, question)
     rest = squash(question)
     # loop 7: a label matched by its parts said apart leaves those parts out of rest
@@ -971,5 +1040,9 @@ def parse(index: TableIndex, question: str) -> Parsed:
         _PARTICLE.sub("", w) for w in re.findall(r"[가-힣]{2,}", question) if not any(f in w for f in forms)
     )
     labels = tuple(squash(m.label) for m in matches)
+    if today is not None:
+        found = _from_today(question, rest, labels, index, today)
+        periods, dated = found if found is not None else (asked_periods(question, rest, labels, strict=True), None)
+        return Parsed(question=question, periods=periods, matches=matches, rest=rest, words=words, dated=dated)
     return Parsed(question=question, periods=asked_periods(question, rest, labels), matches=matches, rest=rest,
                   words=words)

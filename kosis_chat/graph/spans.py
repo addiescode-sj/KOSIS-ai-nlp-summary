@@ -16,7 +16,8 @@ from kosis_chat.schemas.state import LLMCall, Record, StepSpan
 
 # Every span name a stat answer can carry. A question's spans come in the order its steps ended (compose and verify
 # repeat on a retry; event_lookup comes while a written plan is computed, after llm_plan or llm_plan_retry).
-SPAN_NAMES = ("judge", "analyze.rules", "analyze.llm_fill", "analyze.llm_fill_retry", "analyze.llm_plan", "event_lookup",
+# analyze.llm_pick (T3-86): only with PlanPolicy.cond_fill, right after analyze.rules.
+SPAN_NAMES = ("judge", "analyze.rules", "analyze.llm_pick", "analyze.llm_fill", "analyze.llm_fill_retry", "analyze.llm_plan", "event_lookup",
               "analyze.llm_plan_retry", "compute", "compose", "verify", "template", "fallback_chatbot")
 
 

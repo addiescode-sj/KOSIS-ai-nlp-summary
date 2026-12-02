@@ -9,6 +9,7 @@ T1-28 S3a: moved here from judge/answerability.py (a re-export shim now); judge/
 from __future__ import annotations
 
 import re
+from datetime import date
 from functools import cached_property
 
 from kosis_chat.judge import texts as messages  # T1-28 S3a: was judge/messages.py
@@ -484,10 +485,11 @@ def defaults(p: Parsed, index: TableIndex, resolved: Resolved, cells: Targets) -
 # ---------------------------------------------------------------- entry point
 
 
-def judge(question: str, table: TableInput, index: TableIndex | None = None) -> Verdict:
-    """Run the rules on the whole table (before any scope cut). Pass an index to reuse it across questions."""
+def judge(question: str, table: TableInput, index: TableIndex | None = None, today: date | None = None) -> Verdict:
+    """Run the rules on the whole table (before any scope cut). Pass an index to reuse it across questions. today:
+    T3-82 (question.parse)."""
     index = index or build_index(table)
-    parsed = parse(index, question)
+    parsed = parse(index, question, today)
     resolved = resolve(index, parsed)
     cells = target_summary(index, parsed, resolved)
     for rule in RULES:

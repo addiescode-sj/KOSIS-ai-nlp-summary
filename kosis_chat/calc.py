@@ -10,6 +10,7 @@ One table:
   defaults (judge.rules.defaults: the period or scenario a question leaves open)
   -> the rules' plan (analyze.node.step_plan_rules)
   -> only when the rules leave something open and a model is given: the model fills it (analyze.node.step_plan_fill_llm)
+  -> the plan's confidence (analyze.node.step_confidence, T1-34: recorded in CalcResult.confidence, changes no answer)
   -> compute (compute.node.step_compute)
   -> the facts the answer uses (compute.answer_facts.step_answer_facts)
 
@@ -43,8 +44,8 @@ from pydantic import ConfigDict, Field, SkipValidation
 
 import kosis_chat.shared.patterns  # noqa: F401  first: puts src/ on the path when kosis_ai is not installed
 from kosis_chat.analyze import fill
-from kosis_chat.analyze.node import step_plan_fill_llm, step_plan_rules
-from kosis_chat.analyze.schemas import Plan, PlanFillIn, PlanRulesIn
+from kosis_chat.analyze.node import step_confidence, step_plan_fill_llm, step_plan_rules
+from kosis_chat.analyze.schemas import Confidence, ConfidenceIn, Plan, PlanFillIn, PlanRulesIn
 from kosis_chat.compute import CalcRefused, compute
 from kosis_chat.compute.node import step_compute
 from kosis_chat.compute.plan_engine import PlanUnsupported
@@ -92,6 +93,10 @@ class CalcResult(BoundaryModel):
     calls: SkipValidation[list[LLMCall]] = Field(default_factory=list)  # the model calls made (at most 2)
     meta: SkipValidation[dict[str, Any]] = Field(default_factory=dict)  # the fill step's decision entries
     prompt_version: str | None = None  # the fill prompt's version when the model was called
+    # T1-34 P1: how far the computed plan can be trusted (analyze/confidence.py); None when there is no plan to grade
+    # (status "no_plan") and for several tables (not graded yet). It changes nothing else of the result: an
+    # evaluation reads the grade to count a suspect answer as undecided (or not).
+    confidence: SkipValidation[Confidence | None] = None
 
     @property
     def main(self) -> list[str]:
@@ -113,6 +118,7 @@ class CalcResult(BoundaryModel):
             "pattern": self.computed.pattern if self.computed is not None else None,
             "llm_calls": len(self.calls), "llm_status": [c.status for c in self.calls],
             "prompt_version": self.prompt_version,
+            "confidence": self.confidence.record() if self.confidence is not None else None,
         }
 
 
@@ -179,6 +185,7 @@ def _one(question: str, res: StatResources, llm: ModelAccess | None) -> CalcResu
         plan, built = filled.plan, filled.built
         origin = origin_of(rule, plan)
 
+    common["confidence"] = step_confidence(ConfidenceIn(question=question, plan=plan), res).confidence
     done = step_compute(ComputeIn(plan=plan, built=built, default_applied=applied), res)
     if done.route == "refused":
         return CalcResult(status="refused", origin=origin, reason=done.refusal.reason, detail=[done.refusal.message],

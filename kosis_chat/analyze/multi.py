@@ -28,7 +28,7 @@ EXAMPLES = prompts.load(prompts.PLAN_MULTI_EXAMPLES)
 RETRY = prompts.load(prompts.PLAN_RETRY)
 
 
-def user_prompt(question: str, res: MultiResources) -> str:
+def user_prompt(question: str, res: MultiResources, layout: str = "v1") -> str:
     """The question, then every table under its label: name, units, categories (codes) and periods."""
     blocks = []
     for label, r in zip(res.labels, res.tables):
@@ -39,6 +39,9 @@ def user_prompt(question: str, res: MultiResources) -> str:
             + (f"\n[단위] {', '.join(units[:6])}" if units else "")
             + f"\n[분류 목록] (항목은 item, 나머지는 dims)\n{write.menu(r.index, rule)}\n[시점]\n{write._periods_line(r.index)}"
         )
+    if layout in ("v2", "v3", "v4"):  # the examples first, the question last (analyze/write.py EXAMPLES_HEAD)
+        return (f"{write.EXAMPLES_HEAD}\n{EXAMPLES}\n\n" + "\n\n".join(blocks)
+                + f"\n\n[질문]\n{question}\n\n{write.QUESTION_TAIL}")
     return f"[질문]\n{question}\n\n" + "\n\n".join(blocks) + f"\n\n{EXAMPLES}"
 
 
