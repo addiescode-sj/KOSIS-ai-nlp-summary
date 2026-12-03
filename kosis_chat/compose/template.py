@@ -69,8 +69,29 @@ def _trend(facts: list[Fact], computed: Computed) -> list:
     return parts + [_t(".")]
 
 
+def _ids(derivation: str | None, op: str) -> tuple[str, str] | None:
+    """(first id, second id) of a derivation 'fA <op> fB' (a ratio may go on: 'fA / fB * 100'), else None."""
+    if not derivation or f" {op} " not in derivation:
+        return None
+    first, _, rest = derivation.partition(f" {op} ")
+    return first.strip(" ()"), rest.split()[0].strip(" ()")
+
+
 def _compare(facts: list[Fact], computed: Computed) -> list:
-    a, b, diff, *ratio = facts
+    """Two values, then their difference and (optional) ratio. The roles are read from the derivations, not from the
+    order: a ratio asked alone ("몇 배", loop 9) has no difference, and was read as one before (12/2: the sentence came
+    out the wrong way round, the reference named as the subject)."""
+    a, b, *derived = facts
+    diff = next((f for f in derived if _ids(f.derivation, "-")), None)
+    ratio = [f for f in derived if f is not diff and _ids(f.derivation, "/")]
+    if diff is None:
+        if not ratio:
+            return [_t(f"{_year(a)}값은 {_side(a, b)} "), _f(a), _t(f", {_side(b, a)} "), _f(b), _t("입니다.")]
+        top, bottom = _ids(ratio[0].derivation, "/")
+        subject, reference = (a, b) if top == a.id else (b, a)
+        common = _common(a, b)
+        return [_t(f"{_year(a)}{common + ' ' if common else ''}값은 {_side(a, b)} "), _f(a), _t(f", {_side(b, a)} "), _f(b),
+                _t(f"입니다. {josa(_side(subject, reference), '은')} {_side(reference, subject)}의 "), _f(ratio[0]), _t("입니다.")]
     subject_id = diff.derivation.split("-")[0].strip()
     subject, reference = (a, b) if subject_id == a.id else (b, a)
     common = _common(a, b)

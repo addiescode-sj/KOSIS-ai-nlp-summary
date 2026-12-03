@@ -72,12 +72,13 @@ def test_the_default_policy_is_the_old_behaviour_and_is_hashable():
 
 
 def test_the_record_holds_every_switch():
-    """T3-79 added the fill's switches and group_sum, T3-86 cond_fill, T3-87 ask_kind; each default is the behaviour before it."""
+    """T3-79 added the fill's switches and group_sum, T3-86 cond_fill, T3-87 ask_kind, T3-95 plan_shape, T3-100 conf_gate; each default is the
+    behaviour before it."""
     assert PlanPolicy().record() == {
         "confidence": "off", "fallback": "chatbot", "plan_layout": "v1", "plan_llm": None,
         "group_sum": "off", "fill_log": "off", "today": None, "rank_totals": "off",
         "cond_fill": "off", "ask_kind": "off",
-        "json_plan": "off", "json_checks": "on"}
+        "json_plan": "off", "json_checks": "on", "plan_shape": "off", "conf_gate": "off", "multi_names": "off", "multi_mode": "plan", "single_mode": "plan", "ask_shape": "off"}
     assert set(PlanPolicy.model_fields) == set(PlanPolicy().record())
 
 
@@ -173,4 +174,4 @@ def test_plan_prompt_layouts(table):
     # the table's own heading: the line before the examples also says "[분류 목록]" (EXAMPLES_HEAD), so find it after them
     menu = new.index("[분류 목록] (항목은", new.index(write.EXAMPLES))
     assert new.index(write.EXAMPLES) < menu < new.index(write.HINTS_HEAD) < new.index("[질문]")
-    assert multi.user_prompt.__defaults__ == ("v1",)
+    assert multi.user_prompt.__defaults__ == ("v1", False)  # T3-99: names off by default

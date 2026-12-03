@@ -26,7 +26,8 @@ from kosis_ai.schemas import PlanV3, QuestionType  # isort: skip
 # cagr (loop 3, a Plan's pattern only: its blocks are built as "plan"): the average yearly rate of change between the
 # first and the last asked year.
 Pattern = Literal["value", "trend", "compare", "share", "extreme", "avg", "sum", "pavg", "psum", "vsa", "shr", "gap", "grw",
-                  "plan", "cagr", "excl", "apc", "pratio", "each", "tavg"]
+                  "plan", "cagr", "excl", "apc", "pratio", "each", "tavg", "gsum"]
+# T3-99 (PlanPolicy.group_sum "chain"): gsum, an age group over several targets: each target's sum, then compared.
 # loop 7 (Plan patterns, built as "compare" / "plan"): pratio, one period over another of one series ("2013년의 몇
 # 배"); each, each of two targets' change between two periods ("서울과 부산은 각각 얼마나 줄었어").
 # loop 8 (a Plan's pattern, built as "avg"): tavg, the average of targets named one by one at one period.
@@ -121,6 +122,8 @@ class PlanRulesIn(BoundaryModel):
     question: str
     default_applied: SkipValidation[dict[str, str]] = Field(default_factory=dict)
     group_sum: bool = False  # T3-79 (PlanPolicy.group_sum)
+    group_chain: bool = False  # T3-99 (PlanPolicy.group_sum "chain")
+    ask_shape: bool = False  # T3-99 (PlanPolicy.ask_shape "on")
     today: SkipValidation[date | None] = None  # T3-82 (PlanPolicy.today)
     rank_totals: bool = False  # T3-84 (PlanPolicy.rank_totals)
     ask_kind: bool = False  # T3-87 (PlanPolicy.ask_kind: not "off")
@@ -153,6 +156,8 @@ class PlanPickIn(BoundaryModel):
     mode: Literal["values", "full"]
     default_applied: SkipValidation[dict[str, str]] = Field(default_factory=dict)
     group_sum: bool = False
+    group_chain: bool = False  # T3-99 (PlanPolicy.group_sum "chain")
+    ask_shape: bool = False  # T3-99 (PlanPolicy.ask_shape "on")
     today: SkipValidation[date | None] = None
     rank_totals: bool = False
     called: bool = False
@@ -216,6 +221,7 @@ class PlanWriteIn(BoundaryModel):
     near: bool = False
     blank: bool = False
     guard: bool = False
+    shape: bool = False  # T3-95 (PlanPolicy.plan_shape): the shape checks of analyze/plan_shape.py on every plan
 
 
 class PlanWriteOut(BoundaryModel):
@@ -256,6 +262,7 @@ class PlanMultiIn(BoundaryModel):
     question: str
     called: bool = False
     layout: str = "v1"  # the prompt's order (PlanPolicy.plan_layout)
+    names: bool = False  # T3-99 D1 (PlanPolicy.multi_names "on"): per table the names nearest to the question + candidates
 
 
 class PlanMultiOut(BoundaryModel):
