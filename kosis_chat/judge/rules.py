@@ -36,6 +36,7 @@ from kosis_chat.judge.question import (
     is_total,
     normalize,
     parse,
+    region_short_on,
     squash,
 )
 
@@ -46,7 +47,7 @@ from kosis_chat.shared.patterns import ASKS_PERIOD, MOST_RECENT, RANKING, UNIT_P
 from kosis_chat.shared.patterns import (  # isort: skip  # loop 12: a parent named as a target (_named_apart)
     COUNT_WORD, JOIN_AFTER, SUBJECT_AFTER, WITHIN_AFTER, refers_after,
 )
-from kosis_chat.shared.periods import period_text  # isort: skip
+from kosis_chat.shared.periods import capped, period_text  # isort: skip
 
 _UNIT_SUFFIX = UNIT_PAREN  # old name (T1-28 S2b: one trailing '(...)' pattern)
 RECENT_POINTS = 5  # "최근 추이" with no number of years, as in scope.py
@@ -78,14 +79,20 @@ def resolve(index: TableIndex, parsed: Parsed) -> Resolved:
         axis = index.axes[name]
         named = {m.code for m in matches}
         by_label: dict[str, list[str]] = {}
-        for m in matches:
-            by_label.setdefault(squash(m.label), []).append(m.code)
+        for m in matches:  # T3-106: a place said without 시/군/구 groups by the word said ('춘천': 춘천시, 춘천군)
+            by_label.setdefault(m.form if m.short else squash(m.label), []).append(m.code)
         kept: set[str] = set()
         for group in by_label.values():
             if len(group) == 1:
                 kept |= set(group)
                 continue
             under_named = [c for c in group if named & set(axis.ancestors(c))]
+            if region_short_on():  # T3-106: of the places left (under a named region first), the ones with values
+                group = _with_values(index, name, under_named or group, parsed)
+                if len(group) == 1:
+                    kept |= set(group)
+                    continue
+                under_named = [c for c in group if named & set(axis.ancestors(c))]
             depths = {c: axis.depth(c) for c in group}
             top = [c for c in group if depths[c] == min(depths.values())]
             if under_named:
@@ -105,6 +112,25 @@ def resolve(index: TableIndex, parsed: Parsed) -> Resolved:
         codes[name] = kept
     return Resolved(codes=codes, ambiguous=ambiguous)
 
+
+def _with_values(index: TableIndex, name: str, group: list[str], parsed: Parsed) -> list[str]:
+    """T3-106: of the codes one place name gives, the ones with a numeric value in the asked periods (yearly periods
+    for an asked year when the table has them, the asked month for a month); none asked: the ones whose last numeric
+    period is the latest of them (a county before it became a city drops out). The group as it is when that leaves
+    none."""
+    store = store_of(index.table)
+    yearly = [p for p in index.periods if len(p) == 4] or list(index.periods)
+    months = {s for s in parsed.periods.singles if len(s) == 6}
+    years = {s[:4] for s in parsed.periods.singles if len(s) == 4} | {y[:4] for r in parsed.periods.ranges for y in r}
+    asked = sorted(months | {p for p in yearly if p[:4] in years})
+    have = {c: store.summary({name: [c]}, asked or index.periods).numeric_periods for c in group}
+    if asked:
+        out = [c for c in group if have[c]]
+    else:
+        last = {c: max((p for p in have[c] if p in yearly), default="") for c in group}
+        top = max(last.values())
+        out = [c for c in group if top and last[c] == top]
+    return out or group
 
 def _spans(q: str, match) -> list[tuple[int, int]]:
     out = []
@@ -465,7 +491,7 @@ def defaults(p: Parsed, index: TableIndex, resolved: Resolved, cells: Targets) -
     ranked_period = bool(RANKING.search(MOST_RECENT.sub(" ", p.rest)) and ASKS_PERIOD.search(p.question))
     if p.periods.explicit or p.periods.recent_n or _ASKS_PERIOD.search(p.question) or ranked_period:
         return out
-    numeric = list(_summary(cells).numeric_periods)
+    numeric = capped(_summary(cells).numeric_periods)  # T3-107: not after today when PlanPolicy.period_cap is on
     if not numeric:
         return out
     if p.periods.previous:  # "작년 대비": the latest period is this year, the one before it is last year

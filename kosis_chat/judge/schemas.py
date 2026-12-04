@@ -70,6 +70,9 @@ class Match(BoundaryModel):
     # loop 7: the squashed texts the question says apart when the label was matched by its parts (a group and an
     # attribute: '귀농인' and '여자' for '귀농인-여자'); empty when the form itself is in the question
     parts: tuple[str, ...] = ()
+    # T3-106 (PlanPolicy.region_short): the place was said by its name without 시/군/구 ('춘천' for '춘천시'); resolve
+    # groups such matches by the word said, not by the label
+    short: bool = False
 
 
 class Parsed(BoundaryModel):

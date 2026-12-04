@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import replace
+from datetime import date
 
 import kosis_chat.shared.patterns  # noqa: F401  first: puts src/ on the path when kosis_ai is not installed (S6 removes)
 from kosis_chat.analyze.rules import build_plan
@@ -28,6 +29,8 @@ from kosis_chat.config import Settings, load_settings, settings_from_llm
 from kosis_chat.graph.build import StatContext, build_graph, run
 from kosis_chat.graph.legacy import FALLBACK_PROMPT, Chatbot, add_usage, answer_of  # noqa: F401  add_usage: old name
 from kosis_chat.graph.spans import llm_attributes
+from kosis_chat.judge.question import region_short
+from kosis_chat.shared.periods import period_cap  # T3-107
 from kosis_chat.llm import compose  # the old path kept: pipeline.VERSION is kosis_chat.llm.compose.VERSION (Phase 2)
 from kosis_chat.llm.calls import ModelAccess
 from kosis_chat.llm.model import STATUS_API_ERROR, STATUS_INPUT_TOO_LONG, STATUS_TIMEOUT, LLMClient
@@ -151,7 +154,18 @@ class StatPipeline:
         chatbot; a plan call that failed (timeout, API error, input too long) raises RuntimeError there, as
         MultiStatPipeline.ask does (on a table in memory the fallback's failed call ends the same way at api).
         T3-99 D3 (PlanPolicy.single_mode "chain"): a question of several values is first read value by value
-        (_chain_one); when that does not answer, the graph answers as before."""
+        (_chain_one); when that does not answer, the graph answers as before. T3-106 (PlanPolicy.region_short):
+        places are read by their names without 시/군/구 for this question when it is on. T3-107 (PlanPolicy.period_cap):
+        the period left open is not after today when it is on."""
+        with region_short(self.policy.region_short == "on"), period_cap(self._cap_date(), question):
+            return self._ask_policy(question, golden_scope)
+
+    def _cap_date(self) -> date | None:
+        """T3-107: the date the open period is capped at: PlanPolicy.today, else today; None when period_cap is off."""
+        return (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
+
+    def _ask_policy(self, question: str, golden_scope: dict | None = None) -> Answer:
+        """ask under the policy's reading of places (T3-106): single_mode first, then the graph."""
         if self.policy.single_mode == "chain":
             done = self._chain_one(question, time.perf_counter(), golden_scope)
             if done is not None:
@@ -269,7 +283,13 @@ class MultiStatPipeline:
         return self._graph
 
     def ask(self, question: str) -> Answer:
-        """One question through the multi-table graph; RuntimeError when the plan's model call failed."""
+        """One question through the multi-table graph; RuntimeError when the plan's model call failed. T3-106: places
+        read as PlanPolicy.region_short says, as in the one-table ask; T3-107: PlanPolicy.period_cap, as there."""
+        cap = (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
+        with region_short(self.policy.region_short == "on"), period_cap(cap, question):
+            return self._ask_multi(question)
+
+    def _ask_multi(self, question: str) -> Answer:
         from kosis_chat.graph.multi import run_multi
 
         started = time.perf_counter()

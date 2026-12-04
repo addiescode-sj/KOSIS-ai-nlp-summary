@@ -6,6 +6,8 @@ A light parser for the rules in answerability.py until T1-06 builds a StatQuery 
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from functools import lru_cache
 
@@ -886,6 +888,8 @@ def match_labels(index: TableIndex, question: str) -> list[Match]:
                 if (hit := _said_by_head(heads[code], question, q, spans, heads)) is not None:
                     form, parts = hit
                     found.append(Match(axis.name, code, label, form, True, parts=parts))
+    if _REGION_SHORT.get():  # T3-106: places said without 시/군/구
+        found = short_places(index, question, found)
     return _dedupe(_measured_whole(found + both_sexes_whole(index, question), q), q)
 
 
@@ -1004,6 +1008,82 @@ def _inside_longer(form: str, longer: list[str] | list[Match], q: str) -> bool:
             return False
         at = q.find(form, at + 1)
     return True
+
+
+# ---------------------------------------------------------------- T3-106: places said without 시/군/구
+
+# PlanPolicy.region_short, set for one question by the pipeline (pipeline.py ask): a context variable, so the many
+# callers of parse / match_labels read the same way without an argument each (LangGraph runs nodes in a copied context)
+_REGION_SHORT: ContextVar[bool] = ContextVar("kosis_region_short", default=False)
+_LOWER_UNIT = re.compile(r"(?<=[가-힣]{2})(?:시|군|구)$")
+# what may follow a place said without its unit: the end, no Hangul, or a particle ("춘천과", "나주의"); not other Hangul
+# ("고령자", "상주인구", "광산업" are words of their own)
+_PLACE_TAIL = r"(?=$|[^가-힣]|(?:과|와|의|은|는|이|가|에서|에|을|를|도|만|보다|하고|랑|및|까지|부터|으로|로|엔))"
+
+
+@contextmanager
+def region_short(on: bool):
+    """T3-106: read places by their name without 시/군/구 while the block runs (on), or as before (off)."""
+    token = _REGION_SHORT.set(on)
+    try:
+        yield
+    finally:
+        _REGION_SHORT.reset(token)
+
+
+def region_short_on() -> bool:
+    return _REGION_SHORT.get()
+
+
+def region_short_forms(index: TableIndex) -> dict[str, tuple[tuple[str, str], ...]]:
+    """T3-106: the name without 시/군/구 (two Hangul characters or more) -> the (category, code) places below the top
+    level of a regional category that end with it ('춘천' -> 춘천시, 춘천군). A name found inside a name of another
+    category or an item of the table is left out ('고령' when the table has '고령자'). Built from the table's own names
+    whatever the switch, once per table (TableInput.caches)."""
+    def build():
+        others = [squash(label) for axis in index.axes.values() if not axis.regional for label in axis.labels.values()]
+        out: dict[str, list[tuple[str, str]]] = {}
+        for axis in index.axes.values():
+            if not axis.regional:
+                continue
+            for code, label in axis.labels.items():
+                if axis.parents.get(code) is None:
+                    continue
+                core = squash(re.sub(r"\s*\(.*\)\s*$", "", label.strip().lstrip("-").strip()))
+                short = _LOWER_UNIT.sub("", core)
+                if short == core or len(short) < 2 or not re.fullmatch(r"[가-힣]+", short):
+                    continue
+                if any(short in other for other in others):
+                    continue
+                out.setdefault(short, []).append((axis.name, code))
+        return {form: tuple(owners) for form, owners in sorted(out.items())}
+
+    caches = getattr(index.table, "caches", None)
+    return build() if caches is None else caches.get("judge.region_short", build)
+
+
+def short_places(index: TableIndex, question: str, found: list[Match]) -> list[Match]:
+    """T3-106: found plus the places the question says without 시/군/구 ("춘천" -> '춘천시'), at a word's start and
+    followed by no Hangul but a particle. A word another name of the category already matched ('광주' -> 광주광역시, a
+    top-level place) keeps that name, unless the question names a region above one of the short places ("경기 광주"):
+    then the places under it are read and the top-level match of that word is dropped."""
+    named = {(m.axis, m.code) for m in found}
+    added: list[Match] = []
+    dropped: set[tuple[str, str]] = set()
+    for form, owners in region_short_forms(index).items():
+        if form not in question or not re.search(rf"(?<![가-힣]){re.escape(form)}{_PLACE_TAIL}", question):
+            continue
+        owners = [(a, c) for a, c in owners if (a, c) not in named]
+        under = [(a, c) for a, c in owners if any((a, anc) in named for anc in index.axes[a].ancestors(c))]
+        same_word = [m for m in found if m.form == form and any(m.axis == a for a, _ in owners)]
+        if under:
+            owners = under
+            dropped |= {(m.axis, m.code) for m in same_word}
+        elif same_word:
+            continue  # the word is already a name of the category: 광주 is 광주광역시
+        for a, c in owners:
+            added.append(Match(axis=a, code=c, label=index.axes[a].labels[c], form=form, exact=True, short=True))
+    return [m for m in found if (m.axis, m.code) not in dropped] + added
 
 
 def _dedupe(found: list[Match], q: str | None = None) -> list[Match]:

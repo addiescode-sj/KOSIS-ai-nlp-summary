@@ -19,7 +19,7 @@ from pydantic import Field, SkipValidation
 
 from kosis_chat.analyze import confidence, pick, rules
 from kosis_chat.analyze.schemas import Plan
-from kosis_chat.judge.question import ITEM_AXIS, TableIndex
+from kosis_chat.judge.question import ITEM_AXIS, TableIndex, region_short_on
 from kosis_chat.shared.boundary import BoundaryModel
 
 
@@ -68,6 +68,12 @@ def guard(question: str, index: TableIndex, ruled: Plan, read: Plan) -> Guarded:
         got = plan.codes.get(name, [])
         missing = [c for c in said if c not in got]
         if not missing:
+            continue
+        axis = index.axes[name]
+        if region_short_on() and axis.regional and (up := [g for g in got if any(g in axis.ancestors(c) for c in missing)]):
+            # T3-106: a place the question names read as the region above it (춘천시 as 강원특별자치도) is no answer
+            hard.append(f"질문에 있는 {name}의 {_names(index, name, missing)} 대신 상위 지역 {_names(index, name, up)}을(를) "
+                        "읽습니다. 질문이 말한 지역의 코드를 씁니다.")
             continue
         if len(missing) < len(said):  # some of the named ones are read: a comparison of them needs them all
             (hard if ruled.type == "compare" else soft).append(

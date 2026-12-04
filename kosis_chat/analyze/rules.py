@@ -39,6 +39,7 @@ from kosis_chat.judge.question import (
 )
 from kosis_chat.judge.question import group_parts_of  # isort: skip  # loop 7
 from kosis_chat.judge.question import label_forms  # isort: skip  # loop 14
+from kosis_chat.judge.question import region_short_on  # isort: skip  # T3-106
 from kosis_chat.judge.question import COUNT_KINDS, cell_measure  # isort: skip  # T3-79
 from kosis_chat.shared.labels import SEX_NAMES  # isort: skip  # T3-79
 from kosis_chat.shared.labels import TEN_GROUP, interval_bounds  # isort: skip  # loop 14
@@ -64,6 +65,7 @@ from kosis_chat.shared.patterns import BOTH_SEXES, WHOLE_AFTER  # isort: skip  #
 from kosis_chat.shared.patterns import GAP_CHANGE, GAP_WORDS  # isort: skip  # loop 18
 from kosis_chat.shared.patterns import NATIVE_COUNT, count_of  # isort: skip  # loop 20
 from kosis_chat.shared.patterns import MULTI_DIFF, ORDINAL, ordinal_of  # isort: skip  # T3-87
+from kosis_chat.shared.periods import capped  # isort: skip  # T3-107 (PlanPolicy.period_cap)
 
 PERIOD_AXIS = "시점"  # Plan.over when an extreme question ranks periods ("가장 낮았던 해")
 RECENT_POINTS = 5
@@ -722,6 +724,8 @@ def _position(question: str, index: TableIndex, name: str, code: str) -> int:
     q = squash(question)
     label = index.axes[name].labels[code]
     forms = [squash(label), squash(re.sub(r"\s*\(.*\)\s*$", "", label)), squash(REGION_SUFFIX.sub("", label))]
+    if region_short_on():  # T3-106: a place said without 시/군/구 ("원주와 춘천") is found where that name is said
+        forms.append(squash(re.sub(r"(?<=[가-힣]{2})(?:시|군|구)$", "", label.strip())))
     found = [q.find(f) for f in forms if f and q.find(f) >= 0]
     return min(found) if found else len(q)
 
@@ -815,7 +819,7 @@ def _recent_years(p: Periods, index: TableIndex, question: str) -> list[str]:
     period, adds or averages them (those patterns choose their own periods), or the table has fewer than N years."""
     if not p.recent_n or p.ranges or p.singles or AVG_WORDS.search(question) or SUM_WORDS.search(question):
         return []
-    years = [x for x in index.periods if len(x) == 4]
+    years = capped(x for x in index.periods if len(x) == 4)  # T3-107: not after today when the cap is on
     return years[-p.recent_n:] if len(years) >= p.recent_n else []
 
 
@@ -1762,7 +1766,8 @@ def _one_period(plan: Plan, lookup: _Lookup, fixed_sets: list[dict[str, str]]) -
     for periods in lookup.numeric_periods_of(fixed_sets):
         found = set(periods)
         shared = found if shared is None else shared & found
-    return max(shared) if shared else None
+    found = capped(shared or ())  # T3-107: no period asked: the latest one not after today when the cap is on
+    return max(found) if found else None
 
 
 def _with(fixed: dict[str, str], name: str, code: str) -> dict[str, str]:
@@ -1851,6 +1856,8 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
         if kind == "trend":
             # One asked period ("2023년 얼마나 늘었나"): the recent points that end there.
             numeric = [p for p in lookup.numeric_periods(fixed) if not plan.periods or p <= plan.periods[-1]]
+            if not plan.periods:  # T3-107: none asked: the recent points not after today when the cap is on
+                numeric = capped(numeric)
             periods = plan.periods if len(plan.periods) >= 2 else numeric[-RECENT_POINTS:]
             refs = [r for r in _refs(lookup, [(fixed, p) for p in periods], []) if r]
             if len(refs) < 2:
@@ -1860,7 +1867,8 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
         ref = _ref(lookup, fixed, period or "", problems)
         if problems:
             raise Unresolved(problems)
-        newer = [p for p in lookup.all_periods(fixed) if period and p > period] if plan.default_applied.get("period") else []
+        newer = ([p for p in capped(lookup.all_periods(fixed)) if period and p > period]  # T3-107
+                 if plan.default_applied.get("period") else [])
         return build.value(ref, _refs(lookup, [(fixed, p) for p in newer], []), note)
     if plan.pairs and kind in ("compare", "share"):
         return _pairs_plan(plan, index, lookup, note)
@@ -2299,7 +2307,7 @@ def _cagr_plan(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None,
         raise Unresolved(problems)
     years = sorted(p for p in plan.periods if len(p) == 4)
     if not years and (m := RECENT_N.search(plan.question)):
-        years = [p for p in lookup.numeric_periods(fixed) if len(p) == 4][-int(m.group(1)):]
+        years = capped(p for p in lookup.numeric_periods(fixed) if len(p) == 4)[-int(m.group(1)):]  # T3-107
     if len(years) < 2 or years[0] == years[-1]:
         raise Unresolved(["연평균 변화율의 처음·끝 연도"])
     early, late = years[0], years[-1]

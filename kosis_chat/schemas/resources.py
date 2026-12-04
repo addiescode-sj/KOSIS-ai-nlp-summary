@@ -153,7 +153,15 @@ class PlanPolicy(BaseModel):
       computed is answered by the one-table path as before. "plan": as before.
     ask_shape (T3-99): "on": the rules read two more shapes of a one-table question (analyze/rules.py _asked_shape): "X의
       비율/비중" of a count is X's share of its category, and "A와 B 중 어디가 더 ~" of two named targets is their
-      comparison (the difference), not a ranking. "off": as before."""
+      comparison (the difference), not a ranking. "off": as before.
+    region_short (T3-106): "on": a place below the top level of a regional category is also read by its name without
+      시/군/구 ("춘천" for '춘천시', judge/question.py match_labels, the table's own names only), and a place name several
+      codes share takes the one under a region the question names, then the ones with values in the asked periods (the
+      latest when none is asked), then the shallowest, else it is asked back (judge/rules.py resolve). "off": as before.
+    period_cap (T3-107): "on": the period a question leaves open (the latest, the recent points, "최근 N년") is not after
+      today (today, else the date the question is asked): a projection table answers 2026 (else 2025), not 2072. A
+      period the question names, and a question asking about the future (전망·예상·장래·추계·향후·앞으로·미래), as
+      before (shared/periods.py capped). "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -175,6 +183,8 @@ class PlanPolicy(BaseModel):
     multi_mode: Literal["plan", "per_table"] = "plan"
     single_mode: Literal["plan", "chain"] = "plan"
     ask_shape: Literal["off", "on"] = "off"
+    region_short: Literal["off", "on"] = "off"
+    period_cap: Literal["off", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -188,7 +198,8 @@ class PlanPolicy(BaseModel):
                 "json_plan": self.json_plan, "json_checks": self.json_checks,
                 "plan_shape": self.plan_shape, "conf_gate": self.conf_gate, "multi_names": self.multi_names,
                 "multi_mode": self.multi_mode, "single_mode": self.single_mode,
-                "ask_shape": self.ask_shape}
+                "ask_shape": self.ask_shape, "region_short": self.region_short,
+                "period_cap": self.period_cap}
 
 
 @dataclass(frozen=True)

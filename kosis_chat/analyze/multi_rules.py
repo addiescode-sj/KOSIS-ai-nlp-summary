@@ -57,6 +57,7 @@ from kosis_chat.judge.question import (
 )
 from kosis_chat.schemas.resources import MultiResources, StatResources
 from kosis_chat.shared.boundary import BoundaryModel
+from kosis_chat.shared.periods import capped
 from kosis_chat.shared.patterns import (
     ASKS_AMOUNT,
     CHANGE_ASKED,
@@ -398,7 +399,7 @@ def _common_period(sides: list[_Side], fixed: dict[int, list[dict[str, str]]]) -
         shared = found if shared is None else shared & found
     if not shared:
         raise _Open("모든 표에 있는 시점 없음")
-    return max(shared)
+    return max(capped(shared))  # T3-107: not after today when PlanPolicy.period_cap is on
 
 
 def _cells(side: _Side, sets: list[dict[str, str]], periods: list[str]) -> list[str]:
