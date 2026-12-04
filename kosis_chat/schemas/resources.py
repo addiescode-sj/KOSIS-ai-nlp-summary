@@ -97,7 +97,8 @@ class PlanPolicy(BaseModel):
       model. The sentence (compose) always uses the pipeline's model.
 
     T3-79 and after, the one-table graph only (plan_rules and plan_fill_llm); each default is the behaviour before it:
-    group_sum: "on": an age the question says ("30대", "삼십대", "30~39세") is read whole over the table's ages (intervals or
+    group_sum (T3-99 "chain": "on", and an age group over several targets is each target's sum, then compared, by
+      the rules: sum -> sum -> difference): "on": an age the question says ("30대", "삼십대", "30~39세") is read whole over the table's ages (intervals or
       one-year names) or left to the model.
     fill_log: "on": the fill's user message and the model's reply are kept on its spans (an evaluation only: the spans
       are also exported to Jaeger); with cond_fill the pick's too.
@@ -128,7 +129,39 @@ class PlanPolicy(BaseModel):
       not pass is refused (no fill, no pick, no rules' answer, no chatbot). "shadow": the answer is as with "off"; the
       "first" plan is made beside it and what came of it is kept on the "analyze.rules" span (its call is no record: not
       in the call count, the spans or the waits; the question's wall time holds it).
-    json_checks: "off": json_plan without the checks of plan_guard (to measure the menu alone)."""
+    json_checks: "off": json_plan without the checks of plan_guard (to measure the menu alone).
+    plan_shape (T3-95): "on": the shape of the answer a plan gives is checked against the question by code
+      (analyze/plan_shape.py: the category a ranking is over, a comparison read as a ranking, a difference or a share
+      asked and not computed, a condition left out of a ranking). The model's own plan that fails says the problems back
+      once; a second plan that still fails answers with a doubt (a caveat) and the codes on its span. The rules' plan
+      that fails goes to the model's own plan with confidence "model" / "model_wide" (as a suspect plan does); with
+      "off" / "note" it answers as before. No check refuses anything.
+    conf_gate (T3-100 G0): "on": two more doubts on a rules' plan (analyze/conf_gate.py): a question word only labels
+      hold that the plan's cells do not carry ("미혼" of 내국인_미혼 left at the total), and a rate asked of one group of
+      ages read as several targets ("30대 … 비율" as 30~34세 over 35~39세). Each makes the plan suspect: with confidence
+      "model" / "model_wide" it goes to the model's own plan with hints; otherwise its doubt is said with the answer.
+      "off": as before T3-100.
+    multi_names (T3-99 D1): "on": the multi-table plan (analyze/multi.py) shows every table's long categories with the
+      names nearest to the question (write.menu_near, as T3-91 for one table), and a code the model wrote that a table
+      does not have is said back with that table's nearest names, for the one rewrite. "off": as before.
+    multi_mode (T3-99 D3): "per_table": a question over several tables is answered table by table through the one-table
+      pipeline and the formula linking their numbers is computed by code (analyze/per_table.py); when a part is not
+      answered or the formula cannot be computed, the one-plan path answers as before. "plan": as before.
+    single_mode (T3-99 D3, one table): "chain": a one-table question that needs several values is split into one question
+      per value (one model call), each answered by the one-table path, and the formula linking them is computed by code
+      (analyze/per_table.py answer_chain_one); a question of one value, a part not answered or a formula that cannot be
+      computed is answered by the one-table path as before. "plan": as before.
+    ask_shape (T3-99): "on": the rules read two more shapes of a one-table question (analyze/rules.py _asked_shape): "X의
+      비율/비중" of a count is X's share of its category, and "A와 B 중 어디가 더 ~" of two named targets is their
+      comparison (the difference), not a ranking. "off": as before.
+    region_short (T3-106): "on": a place below the top level of a regional category is also read by its name without
+      시/군/구 ("춘천" for '춘천시', judge/question.py match_labels, the table's own names only), and a place name several
+      codes share takes the one under a region the question names, then the ones with values in the asked periods (the
+      latest when none is asked), then the shallowest, else it is asked back (judge/rules.py resolve). "off": as before.
+    period_cap (T3-107): "on": the period a question leaves open (the latest, the recent points, "최근 N년") is not after
+      today (today, else the date the question is asked): a projection table answers 2026 (else 2025), not 2072. A
+      period the question names, and a question asking about the future (전망·예상·장래·추계·향후·앞으로·미래), as
+      before (shared/periods.py capped). "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -136,7 +169,7 @@ class PlanPolicy(BaseModel):
     fallback: Literal["chatbot", "refuse"] = "chatbot"
     plan_layout: Literal["v1", "v2", "v3", "v4"] = "v1"
     plan_llm: LLMConfig | None = None
-    group_sum: Literal["off", "on"] = "off"
+    group_sum: Literal["off", "on", "chain"] = "off"
     fill_log: Literal["off", "on"] = "off"
     today: date | None = None
     rank_totals: Literal["off", "on"] = "off"
@@ -144,6 +177,14 @@ class PlanPolicy(BaseModel):
     ask_kind: Literal["off", "label", "full"] = "off"
     json_plan: Literal["off", "shadow", "fallback", "first"] = "off"
     json_checks: Literal["on", "off"] = "on"
+    plan_shape: Literal["off", "on"] = "off"
+    conf_gate: Literal["off", "on"] = "off"
+    multi_names: Literal["off", "on"] = "off"
+    multi_mode: Literal["plan", "per_table"] = "plan"
+    single_mode: Literal["plan", "chain"] = "plan"
+    ask_shape: Literal["off", "on"] = "off"
+    region_short: Literal["off", "on"] = "off"
+    period_cap: Literal["off", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -154,7 +195,11 @@ class PlanPolicy(BaseModel):
                 "group_sum": self.group_sum, "fill_log": self.fill_log,
                 "today": None if self.today is None else self.today.isoformat(), "rank_totals": self.rank_totals,
                 "cond_fill": self.cond_fill, "ask_kind": self.ask_kind,
-                "json_plan": self.json_plan, "json_checks": self.json_checks}
+                "json_plan": self.json_plan, "json_checks": self.json_checks,
+                "plan_shape": self.plan_shape, "conf_gate": self.conf_gate, "multi_names": self.multi_names,
+                "multi_mode": self.multi_mode, "single_mode": self.single_mode,
+                "ask_shape": self.ask_shape, "region_short": self.region_short,
+                "period_cap": self.period_cap}
 
 
 @dataclass(frozen=True)

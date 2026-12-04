@@ -28,8 +28,9 @@ EXAMPLES = prompts.load(prompts.PLAN_MULTI_EXAMPLES)
 RETRY = prompts.load(prompts.PLAN_RETRY)
 
 
-def user_prompt(question: str, res: MultiResources, layout: str = "v1") -> str:
-    """The question, then every table under its label: name, units, categories (codes) and periods."""
+def user_prompt(question: str, res: MultiResources, layout: str = "v1", names: bool = False) -> str:
+    """The question, then every table under its label: name, units, categories (codes) and periods. names (T3-99 D1):
+    a long category lists the names nearest to the question too (write.menu_near) instead of its top level only."""
     blocks = []
     for label, r in zip(res.labels, res.tables):
         rule = rule_plan(question, r.index)  # what the rules matched shows up in a long menu
@@ -37,7 +38,9 @@ def user_prompt(question: str, res: MultiResources, layout: str = "v1") -> str:
         blocks.append(
             f"[표 {label}] {r.table.meta.tbl_nm} (table: \"{label}\")"
             + (f"\n[단위] {', '.join(units[:6])}" if units else "")
-            + f"\n[분류 목록] (항목은 item, 나머지는 dims)\n{write.menu(r.index, rule)}\n[시점]\n{write._periods_line(r.index)}"
+            + f"\n[분류 목록] (항목은 item, 나머지는 dims)\n"
+            + f"{write.menu_near(question, r.index, rule) if names else write.menu(r.index, rule)}"
+            + f"\n[시점]\n{write._periods_line(r.index)}"
         )
     if layout in ("v2", "v3", "v4"):  # the examples first, the question last (analyze/write.py EXAMPLES_HEAD)
         return (f"{write.EXAMPLES_HEAD}\n{EXAMPLES}\n\n" + "\n\n".join(blocks)
@@ -60,28 +63,53 @@ def _table_id(name: str | None, res: MultiResources) -> str | None:
     return text if text in res.by_id else None
 
 
-def _select(step: SelectStep, res: MultiResources, problems: list[str]) -> SelectStep:
+NEAR_SHOWN = 6  # T3-99 D1: names said back with a code a table does not have
+
+
+def _near_names(step: SelectStep, index, label: str) -> list[str]:
+    """T3-99 D1: for each code the step wrote that this table does not have, the table's names nearest to it (shared
+    character pairs), as one sentence per code the model can pick from in its rewrite."""
+    out = []
+    specs = [(name, spec) for name, spec in step.dims.items() if name in index.axes]
+    if step.item is not None and write.ITEM_AXIS in index.axes:
+        specs.append((write.ITEM_AXIS, step.item))
+    for name, spec in specs:
+        axis = index.axes[name]
+        for code in (spec.codes if spec is not None else []):
+            if code == "*" or write.resolve_code(axis, code) is not None:
+                continue
+            near = write._nearest(axis, code)[:NEAR_SHOWN]
+            if near:
+                out.append(f"표 {label}의 {name}에서 '{code}'에 가까운 값: {write._shown(axis, near)}")
+    return out
+
+
+def _select(step: SelectStep, res: MultiResources, problems: list[str], names: bool = False) -> SelectStep:
     tbl_id = _table_id(step.table, res)
     if tbl_id is None:
         choices = "·".join(res.labels)
         problems.append(f"select {step.id}: table에 표 기호({choices}) 하나를 씁니다." if not step.table
                         else f"select {step.id}: '{step.table}'은(는) 주어진 표가 아닙니다. {choices} 중에서 씁니다.")
         return step
-    fixed = write._select(step.model_copy(update={"table": None}), res.by_id[tbl_id].index, problems)
+    index = res.by_id[tbl_id].index
+    fixed = write._select(step.model_copy(update={"table": None}), index, problems)
+    if names:  # T3-99 D1: the table's nearest names for a code it does not have
+        label = next((k for k, v in res.labels.items() if v == tbl_id), tbl_id)
+        problems.extend(_near_names(step, index, label))
     return fixed.model_copy(update={"table": tbl_id})
 
 
-def normalized(plan: PlanV3, res: MultiResources) -> tuple[PlanV3, list[str]]:
+def normalized(plan: PlanV3, res: MultiResources, names: bool = False) -> tuple[PlanV3, list[str]]:
     """(the plan with tbl_ids for labels, codes for labels and a note on every combine, the problems found)."""
     problems: list[str] = []
     steps = []
     for step in plan.steps:
         if isinstance(step, SelectStep):
-            step = _select(step, res, problems)
+            step = _select(step, res, problems, names)
         elif isinstance(step, CombineStep) and not step.note:
             step = step.model_copy(update={"note": write.FN_WORDS[step.fn]})
         elif isinstance(step, MapStep):
-            body = [_select(b, res, problems) if isinstance(b, SelectStep) else b for b in step.body]
+            body = [_select(b, res, problems, names) if isinstance(b, SelectStep) else b for b in step.body]
             step = step.model_copy(update={"body": body})
         elif isinstance(step, RankStep) and step.candidates:
             problems.append(f"rank {step.id}: candidates 대신 map 블록의 결과(of)로 순위를 매깁니다.")
@@ -101,10 +129,10 @@ def normalized(plan: PlanV3, res: MultiResources) -> tuple[PlanV3, list[str]]:
 
 
 def place(question: str, plan: PlanV3, res: MultiResources,
-          lookup: EventLookup | None = None) -> tuple[Placed, CalcRefused | None]:
+          lookup: EventLookup | None = None, names: bool = False) -> tuple[Placed, CalcRefused | None]:
     """Run the model's plan over every table: (what was placed or the problems in words the model can act on, the
     calculation's refusal when that was the problem)."""
-    plan, problems = normalized(plan, res)
+    plan, problems = normalized(plan, res, names)
     if problems:
         return Placed(plan, problems=problems), None
     built = build.written(plan)

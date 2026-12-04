@@ -405,7 +405,7 @@ def query_plan(question: str, plan: PlanV3, computed: Computed, table: TableInpu
 
 def place(question: str, plan: PlanV3, table: TableInput, index: TableIndex,
           lookup: EventLookup | None = None, checks: bool = False, strict: bool = False, rank_totals: bool = False,
-          ranked: str | None = None) -> Placed:
+          ranked: str | None = None, shape: bool = False) -> Placed:
     """Run the model's plan; what went wrong comes back as problems in words the model can act on.
 
     rank_totals (T3-84): the totals are taken out of what the plan ranks (_rank_without_totals), and a plan whose
@@ -438,4 +438,9 @@ def place(question: str, plan: PlanV3, table: TableInput, index: TableIndex,
     if checks:
         axes = [n for n in index.axes if n != ITEM_AXIS]
         soft = plan_checks(question, written, axes, [f.unit for f in computed.result.facts if f.source_ref], strict=strict)
-    return Placed(plan, query_plan(question, plan, computed, table, index), built, computed, problems=soft)
+    read = query_plan(question, plan, computed, table, index)
+    if shape:  # T3-95 (PlanPolicy.plan_shape): the checks of analyze/plan_shape.py are soft problems too ("[C1]" ...)
+        from kosis_chat.analyze import plan_shape  # here: plan_shape reads confidence and rules, which this module's peers read
+
+        soft = [*soft, *plan_shape.shape_problems(question, index, read, computed.result.facts)]
+    return Placed(plan, read, built, computed, problems=soft)

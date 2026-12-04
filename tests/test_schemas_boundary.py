@@ -37,7 +37,8 @@ MODELS = (
      {"singles": (), "ranges": (), "recent_n": None, "recent": False, "spans": (), "previous": False, "before": None,
       "events": ()}, True),
     (judge_schemas, "Match", "kosis_chat.judge.question",
-     {"axis": _REQUIRED, "code": _REQUIRED, "label": _REQUIRED, "form": _REQUIRED, "exact": _REQUIRED, "parts": ()}, True),
+     {"axis": _REQUIRED, "code": _REQUIRED, "label": _REQUIRED, "form": _REQUIRED, "exact": _REQUIRED, "parts": (),
+      "short": False}, True),  # T3-106
     (judge_schemas, "Parsed", "kosis_chat.judge.question",
      {"question": _REQUIRED, "periods": _REQUIRED, "matches": _REQUIRED, "rest": _REQUIRED, "words": (), "dated": None}, False),
     (analyze_schemas, "Plan", "kosis_chat.compute.analyze",
@@ -155,7 +156,7 @@ def test_positional_arguments_follow_the_field_order():
     j = judge_schemas
     assert j.Match("a", "b", "c", "d", False) == j.Match(axis="a", code="b", label="c", form="d", exact=False)
     with pytest.raises(TypeError):
-        j.Match("a", "b", "c", "d", False, (), "extra")
+        j.Match("a", "b", "c", "d", False, (), False, "extra")  # T3-106: short is the 7th field
     with pytest.raises(TypeError):
         j.Match("a", "b", "c", "d", False, axis="a")
 

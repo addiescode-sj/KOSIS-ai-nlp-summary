@@ -39,12 +39,14 @@ from kosis_chat.judge.question import (
 )
 from kosis_chat.judge.question import group_parts_of  # isort: skip  # loop 7
 from kosis_chat.judge.question import label_forms  # isort: skip  # loop 14
+from kosis_chat.judge.question import region_short_on  # isort: skip  # T3-106
 from kosis_chat.judge.question import COUNT_KINDS, cell_measure  # isort: skip  # T3-79
 from kosis_chat.shared.labels import SEX_NAMES  # isort: skip  # T3-79
 from kosis_chat.shared.labels import TEN_GROUP, interval_bounds  # isort: skip  # loop 14
 from kosis_chat.shared.patterns import UNIT_PAREN as _UNIT_PAREN  # isort: skip  # loop 14
 
 from kosis_ai.schemas import PlanV3, QuestionType, SelectStep, StatQuery  # isort: skip
+from kosis_ai.schemas import AggregateStep, CombineStep  # isort: skip  # T3-99 gsum
 from kosis_chat.analyze.schemas import Plan  # isort: skip  # re-export: moved in T1-28 S1b
 from kosis_chat.shared import defaults as default_strings  # isort: skip
 from kosis_chat.shared.patterns import CHANGE_ASKED, PER_UNIT, RATE_OF_CHANGE, RECENT_N, REGION_SUFFIX, asked_comparison, per_scale  # isort: skip
@@ -63,6 +65,7 @@ from kosis_chat.shared.patterns import BOTH_SEXES, WHOLE_AFTER  # isort: skip  #
 from kosis_chat.shared.patterns import GAP_CHANGE, GAP_WORDS  # isort: skip  # loop 18
 from kosis_chat.shared.patterns import NATIVE_COUNT, count_of  # isort: skip  # loop 20
 from kosis_chat.shared.patterns import MULTI_DIFF, ORDINAL, ordinal_of  # isort: skip  # T3-87
+from kosis_chat.shared.periods import capped  # isort: skip  # T3-107 (PlanPolicy.period_cap)
 
 PERIOD_AXIS = "시점"  # Plan.over when an extreme question ranks periods ("가장 낮았던 해")
 RECENT_POINTS = 5
@@ -343,6 +346,92 @@ def _counted_range(question: str, index: TableIndex) -> tuple[str, list[str]] | 
 
 
 _ONE_YEAR = re.compile(r"^(\d{1,3})세$")  # T3-79: a one-year age name ('30세'), squashed, its brackets cut off
+
+
+_RANGE_SAID = re.compile(r"(?<![\d.])(\d+)\s*([가-힣]{1,2})\s*(이상|초과|이하|미만)")
+
+
+def _interval_range(question: str, index: TableIndex) -> tuple[str, list[str]] | None:
+    """T3-99 (PlanPolicy.group_sum "chain"): (axis, codes) for an end said with a counting word ("3명 이상", "4인 이하")
+    over a category whose names are intervals of that word ('3~5명'), single numbers ('2명') and an open top ('6명
+    이상'): the names that fill the range from its end with no gap and no overlap (up to the open top, or down to the
+    lowest name), at least one of them an interval (single names alone are _counted_range's). None when the names do
+    not meet the end exactly, when two categories could take it, or when the question names another name of it."""
+    found = []
+    for m in _RANGE_SAID.finditer(question):
+        n, unit, how = int(m.group(1)), m.group(2), m.group(3)
+        for name, axis in index.axes.items():
+            pieces = {}  # code -> (low, high, is an interval); high None: the open top
+            for code, label in axis.labels.items():
+                core = _UNIT_PAREN.sub("", label).strip()
+                if (b := interval_bounds(core)) and b[2] == unit:
+                    pieces[code] = (b[0], b[1], True)
+                elif (lm := _COUNTED_LABEL.match(core)) and lm.group(2) == unit:
+                    k = int(lm.group(1))
+                    pieces[code] = (k, None if lm.group(3) else k, False)
+            if len(pieces) < 2 or not any(iv for _, _, iv in pieces.values()):
+                continue
+            order = sorted(pieces.items(), key=lambda kv: kv[1][0])
+            if how in ("이상", "초과"):
+                low = n if how == "이상" else n + 1
+                picked = [(c, q) for c, q in order if q[0] >= low]
+                ok = bool(picked) and picked[0][1][0] == low
+            else:
+                top = n if how == "이하" else n - 1
+                picked = [(c, q) for c, q in order if q[1] is not None and q[1] <= top]
+                ok = bool(picked) and picked[-1][1][1] == top and picked[0][1][0] == order[0][1][0]
+            for (_, a), (_, b) in zip(picked, picked[1:]):  # no gap, no overlap, an open top only last
+                if a[1] is None or b[0] != a[1] + 1:
+                    ok = False
+            if not ok or len(picked) < 2 or not any(q[2] for _, q in picked):
+                continue
+            codes = [c for c, _ in picked]
+            total = _total(index, name)
+            if any(x.axis == name and x.code not in codes and x.code != total for x in parse(index, question).matches):
+                continue
+            found.append((name, codes))
+    return found[0] if len(found) == 1 else None
+
+
+_SHARE_OF = re.compile(r"^(?:인|의|이|가)?(?:비율|비중)")
+
+
+def _asked_shape(plan: Plan, index: TableIndex) -> None:
+    """T3-99 (PlanPolicy.ask_shape): two shapes the rules read as something else, changed in place.
+
+    R1: a value asked as "X의 비율/비중" (X a name of the table, right before the word), where no named cell is in %: X's
+    share of its category (plan.over names that category for _share_axis; the denominator is X's parent or the total).
+    R2: a ranking of exactly two candidates the question names with a word of more or less ("어디가 더 높아") and no
+    word of the most: the two compared (blocks.compare: the difference, which one is larger)."""
+    question = plan.question
+    if plan.type == "value":
+        if any((index.measure_of(n, c) or (None,))[0] in ("%", "퍼센트") for n, named in plan.codes.items()
+               if n in index.axes for c in named):
+            return
+        items = index.axes[ITEM_AXIS].labels if ITEM_AXIS in index.axes else {}
+        if not plan.codes.get(ITEM_AXIS) and len(items) == 1 and (
+                index.measure_of(ITEM_AXIS, next(iter(items))) or (None,))[0] in ("%", "퍼센트"):
+            return
+        q = squash(question)
+        before = [m for m in parse(index, question).matches
+                  if m.form and m.axis in plan.codes and m.code in plan.codes[m.axis] and m.code != _total(index, m.axis)
+                  and any(_SHARE_OF.match(q[i + len(m.form):]) for i in _places(q, m.form))]
+        axes = {m.axis for m in before}
+        if len(axes) == 1:
+            plan.type, plan.over = "share", next(iter(axes))
+        return
+    if plan.type == "extreme" and plan.over and len(plan.candidates) == 2 and not EXTREME_WORDS.search(question):
+        named = plan.codes.get(plan.over, [])
+        if sorted(named) == sorted(plan.candidates) and WHICH_MORE.search(question):
+            plan.type, plan.over, plan.candidates = "compare", None, []
+
+
+def _places(text: str, form: str) -> list[int]:
+    out, at = [], text.find(form)
+    while at >= 0:
+        out.append(at)
+        at = text.find(form, at + 1)
+    return out
 
 
 def _one_year_names(axis) -> dict[str, int]:
@@ -635,6 +724,8 @@ def _position(question: str, index: TableIndex, name: str, code: str) -> int:
     q = squash(question)
     label = index.axes[name].labels[code]
     forms = [squash(label), squash(re.sub(r"\s*\(.*\)\s*$", "", label)), squash(REGION_SUFFIX.sub("", label))]
+    if region_short_on():  # T3-106: a place said without 시/군/구 ("원주와 춘천") is found where that name is said
+        forms.append(squash(re.sub(r"(?<=[가-힣]{2})(?:시|군|구)$", "", label.strip())))
     found = [q.find(f) for f in forms if f and q.find(f) >= 0]
     return min(found) if found else len(q)
 
@@ -720,6 +811,16 @@ def _periods(p: Periods, index: TableIndex, default: dict[str, str], months: boo
     if kind == "recent":
         return [x for x in index.periods if groups[1] <= x <= groups[2]], []
     return [groups[0]], []
+
+
+def _recent_years(p: Periods, index: TableIndex, question: str) -> list[str]:
+    """T3-99 (PlanPolicy.ask_shape): "최근 N년" with no other period said: the table's last N yearly periods (YYYY), also
+    on a table that holds months beside its years (the months are not years). [] when the question says another
+    period, adds or averages them (those patterns choose their own periods), or the table has fewer than N years."""
+    if not p.recent_n or p.ranges or p.singles or AVG_WORDS.search(question) or SUM_WORDS.search(question):
+        return []
+    years = capped(x for x in index.periods if len(x) == 4)  # T3-107: not after today when the cap is on
+    return years[-p.recent_n:] if len(years) >= p.recent_n else []
 
 
 def _period_groups(p: Periods, index: TableIndex, kind: QuestionType, months: bool = False) -> list[list[str]]:
@@ -865,18 +966,27 @@ def _names_the_table(index: TableIndex, matches: list[Match], codes: dict[str, l
 
 def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None = None, *,
               group_sum: bool = False, today: date | None = None, rank_totals: bool = False,
-              ask_kind: bool = False) -> Plan:
-    """The rules' plan for the question (the module's docstring). group_sum (T3-79, PlanPolicy.group_sum): read an
+              ask_kind: bool = False, group_chain: bool = False, ask_shape: bool = False) -> Plan:
+    """The rules' plan for the question (the module's docstring). group_chain (T3-99, PlanPolicy.group_sum "chain"): an
+    age group over several targets of one other category is each target's sum over the ages, then compared (gsum). group_sum (T3-79, PlanPolicy.group_sum): read an
     age the question says whole over the table's ages (or leave it open; GROUP_OF_TARGETS: left to the model).
     today (T3-82, PlanPolicy.today): the date the years said from today are counted from. rank_totals (T3-84): a
     ranking's candidates are read without the totals (_pool_of). ask_kind (T3-87, PlanPolicy.ask_kind): an ordinal that
     is a part of a category's name ranks nothing (_name_ordinals), and 비율 of two cells in % asks for no multiple of them
     (_comparison_of)."""
     ages: list[str] = []
-    plan = _rule_plan(question, index, default_applied, group_sum, today, rank_totals, ages, ask_kind)
+    plan = _rule_plan(question, index, default_applied, group_sum, today, rank_totals, ages, ask_kind,
+                      group_chain=group_chain, ask_shape=ask_shape)
+    if ask_shape and not plan.unresolved and plan.pattern is None:
+        _asked_shape(plan, index)
     if group_sum and ages:
         if plan.type == "extreme" and plan.over == ages[0]:  # "30대 중 가장 많은 나이": ranked among the ages said
             plan.candidates = list(plan.codes[ages[0]])
+        elif (group_chain and plan.type in ("compare", "value", "trend") and plan.pattern in (None, "sum")
+              and (plan.type != "trend" or plan.pattern == "sum")
+              and len(plan.codes.get(ages[0], ())) >= 2
+              and len([n for n, named in plan.codes.items() if n != ages[0] and len(named) >= 2]) <= 1):
+            plan.pattern, plan.over = "gsum", ages[0]  # T3-99: each target's sum over the group, then compared
         elif (plan.type != "extreme" and plan.pattern is None and len(plan.codes.get(ages[0], ())) >= 2
               and any(len(named) >= 2 for name, named in plan.codes.items() if name != ages[0])):
             plan.unresolved.append(GROUP_OF_TARGETS)  # its cells would be listed or compared one age at a time
@@ -886,7 +996,8 @@ def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] 
 
 
 def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None, group_sum: bool,
-               today: date | None, rank_totals: bool, ages: list[str], ask_kind: bool = False) -> Plan:
+               today: date | None, rank_totals: bool, ages: list[str], ask_kind: bool = False,
+               group_chain: bool = False, ask_shape: bool = False) -> Plan:
     """rule_plan's reading; ages (T3-79): the category a group of ages is read on is added to it."""
     parsed = parse(index, question, today)
     resolved = resolve(index, parsed)
@@ -899,17 +1010,22 @@ def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str]
     unread: list[str] = []
     if group_sum:
         found, aged, unread = _ages_read(question, index, parsed, found)
+    intervaled = False
+    if group_chain and found is None and (iv := _interval_range(question, index)) is not None:
+        found, intervaled = iv, True  # T3-99: "3명 이상" over interval names ('3~5명', '6명 이상')
     if found:
         codes[found[0]] = found[1]
         ranged = found[0]
     # loop 14: a ten group (_ten_group); loop 20: or a lower end of counted names (_counted_range), one target too
     grouped = found is not None and (bool(aged) or not _NUM_RANGE.search(question)) and len(found[1]) >= 2
-    if group_sum and found is not None and (aged or (grouped and TEN_GROUP.search(question))):
+    if group_sum and found is not None and (aged or intervaled or (grouped and TEN_GROUP.search(question))):
         ages.append(ranged)
     _both_sexes(question, index, codes)
     if unread:  # the age condition would be dropped, or be the one name its last number happens to say ("30~39세")
         left_open += _ages_left_open(index, unread, codes)
     said = {found[1][0]: aged} if aged else {}
+    if intervaled:  # T3-99: the end said ("3명 이상") is read by the interval names
+        said = {found[1][0]: [squash(m.group(0)) for m in _RANGE_SAID.finditer(question)]}
     _drop_children(index, codes)
     _percent_only(question, index, codes)
     default = dict(default_applied or {})
@@ -945,6 +1061,8 @@ def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str]
     # "2024년 혼인 추이" on a monthly table: the months of the one year asked
     months = bool(BY_MONTH.search(question)) or (kind == "trend" and len(p.singles) == 1 and not p.ranges)
     periods, missing = _periods(p, index, default, months, years_step(question))
+    if ask_shape and not periods:
+        periods = _recent_years(p, index, question) or periods
     plan = Plan(question, kind, codes, periods, missing_years=missing, default_applied=default,
                 events=list(parsed.periods.events), pairs=pairs, pair_reference=pair_reference, said=said,
                 dated=parsed.dated is not None, rank_totals=rank_totals, ordinals=ordinals,
@@ -1648,7 +1766,8 @@ def _one_period(plan: Plan, lookup: _Lookup, fixed_sets: list[dict[str, str]]) -
     for periods in lookup.numeric_periods_of(fixed_sets):
         found = set(periods)
         shared = found if shared is None else shared & found
-    return max(shared) if shared else None
+    found = capped(shared or ())  # T3-107: no period asked: the latest one not after today when the cap is on
+    return max(found) if found else None
 
 
 def _with(fixed: dict[str, str], name: str, code: str) -> dict[str, str]:
@@ -1714,6 +1833,8 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
     problems: list[str] = []
     note = _note(plan)
     kind = plan.type
+    if plan.pattern == "gsum":
+        return _group_targets(plan, index, lookup, note)
     if plan.pattern in ("gap", "grw", "each"):
         return _two_by_two_plan(plan, index, lookup, note)
     if plan.pattern == "pratio":
@@ -1735,6 +1856,8 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
         if kind == "trend":
             # One asked period ("2023년 얼마나 늘었나"): the recent points that end there.
             numeric = [p for p in lookup.numeric_periods(fixed) if not plan.periods or p <= plan.periods[-1]]
+            if not plan.periods:  # T3-107: none asked: the recent points not after today when the cap is on
+                numeric = capped(numeric)
             periods = plan.periods if len(plan.periods) >= 2 else numeric[-RECENT_POINTS:]
             refs = [r for r in _refs(lookup, [(fixed, p) for p in periods], []) if r]
             if len(refs) < 2:
@@ -1744,7 +1867,8 @@ def build_plan(plan: Plan, index: TableIndex, table: TableInput) -> Built:
         ref = _ref(lookup, fixed, period or "", problems)
         if problems:
             raise Unresolved(problems)
-        newer = [p for p in lookup.all_periods(fixed) if period and p > period] if plan.default_applied.get("period") else []
+        newer = ([p for p in capped(lookup.all_periods(fixed)) if period and p > period]  # T3-107
+                 if plan.default_applied.get("period") else [])
         return build.value(ref, _refs(lookup, [(fixed, p) for p in newer], []), note)
     if plan.pairs and kind in ("compare", "share"):
         return _pairs_plan(plan, index, lookup, note)
@@ -1901,6 +2025,8 @@ def _share_axis(plan: Plan, index: TableIndex) -> tuple[str, list[str], str] | N
     The denominator is the parts' nearest common parent in the code hierarchy ('외국인근로자' -> '한국국적을 가지지 않은
     자'), else the category's total; a parent the question names with the parts is not a part."""
     order = [ITEM_AXIS] + [n for n in plan.codes if n != ITEM_AXIS]
+    if plan.type == "share" and plan.over in plan.codes:  # T3-99 R1: "X의 비율" names X's category
+        order = [plan.over] + [n for n in order if n != plan.over]
     # loop 9: a category with two parts or more named comes before one with a single code: the single code is then
     # fixed (the region the shares are of), where taking it as the part left the other category two codes to fix
     order.sort(key=lambda n: len([c for c in plan.codes.get(n, []) if n in index.axes and c != _total(index, n)]) < 2)
@@ -2181,7 +2307,7 @@ def _cagr_plan(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None,
         raise Unresolved(problems)
     years = sorted(p for p in plan.periods if len(p) == 4)
     if not years and (m := RECENT_N.search(plan.question)):
-        years = [p for p in lookup.numeric_periods(fixed) if len(p) == 4][-int(m.group(1)):]
+        years = capped(p for p in lookup.numeric_periods(fixed) if len(p) == 4)[-int(m.group(1)):]  # T3-107
     if len(years) < 2 or years[0] == years[-1]:
         raise Unresolved(["연평균 변화율의 처음·끝 연도"])
     early, late = years[0], years[-1]
@@ -2228,6 +2354,71 @@ def _targets_sum(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | Non
     if problems:
         raise Unresolved(problems)
     return build.over_periods(refs, "avg" if agg == "avg" else "sum", "value", note)
+
+
+def _group_targets(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None) -> Built:
+    """T3-99 (pattern gsum, PlanPolicy.group_sum "chain"): an age group (plan.over: its category, the group's codes)
+    over several targets of one other category ("30대 남편과 아내"): each target's cells over the ages added (a count
+    only, _check_addable), then two targets compared (larger minus smaller): sum -> sum -> difference at one period."""
+    group = plan.over
+    sides = [n for n, named in plan.codes.items() if n != group and len(named) >= 2]
+    if group not in plan.codes or len(sides) > 1:
+        raise Unresolved([GROUP_OF_TARGETS])
+    side = sides[0] if sides else None
+    problems: list[str] = []
+    fixed = _fixed(plan, index, {group} | ({side} if side else set()), problems)
+    if problems:
+        raise Unresolved(problems)
+    targets = plan.codes[side] if side else [None]
+    sets = [[_with(fixed if t is None else _with(fixed, side, t), group, g) for g in plan.codes[group]] for t in targets]
+    period = _one_period(plan, lookup, [s for one in sets for s in one])
+    composed = _composition(index, lookup, plan, fixed, side, group, period or "")
+    if not composed:
+        _check_addable(index, lookup.cells([(s, period or "") for one in sets for s in one]))
+    steps: list = []
+    sums: list[str] = []
+    for n, one in enumerate(sets):
+        refs = _refs(lookup, [(s, period or "") for s in one], problems)
+        if problems:
+            raise Unresolved(problems)
+        if composed:  # parts of one 100%: added one by one (a % is no count the engine's sum takes)
+            steps += [SelectStep(id=f"s{n}_{k}", cells=[ref]) for k, ref in enumerate(refs)]
+            last = f"s{n}_0"
+            for k in range(1, len(refs)):
+                steps.append(CombineStep(id=f"t{n}_{k}", a=last, b=f"s{n}_{k}", fn="sum", note="합"))
+                last = f"t{n}_{k}"
+            sums.append(last)
+            continue
+        steps += [SelectStep(id=f"s{n}", cells=refs), AggregateStep(id=f"t{n}", of=f"s{n}", fn="sum")]
+        sums.append(f"t{n}")
+    show = list(sums)
+    if plan.type == "compare" and len(sums) == 2:
+        steps.append(CombineStep(id="d", a=sums[0], b=sums[1], fn="pp_diff" if composed else "diff",
+                                 orient="larger_first", note="차이"))
+        show.append("d")
+    present = "compare" if plan.type == "compare" else "value"
+    return Built(PlanV3(steps=steps, show=show, present=present, note=note), "plan")
+
+
+def _composition(index: TableIndex, lookup: _Lookup, plan: Plan, fixed: dict[str, str], side: str | None, group: str,
+                 period: str) -> bool:
+    """T3-99: the group's names are parts of one whole in % for every target: the category's names in % (its total, or
+    the parts other than a count of cases such as '사례수') make 100%."""
+    axis = index.axes[group]
+    targets = plan.codes[side] if side else [None]
+    for t in targets:
+        base = fixed if t is None else _with(fixed, side, t)
+        cells = [c for c in lookup.cells([(_with(base, group, code), period) for code in axis.labels])
+                 if c is not None and c.value is not None]
+        percent = [c for c in cells if (c.unit or "").strip() == "%"]
+        if not percent:
+            return False
+        total = _total(index, group)
+        whole = next((c for c in percent if c.dim_codes.get(group) == total), None)
+        parts = [c for c in percent if c.dim_codes.get(group) != total]
+        if not (whole is not None and abs(whole.value - 100) <= 0.5) and abs(sum(c.value for c in parts) - 100) > 0.5:
+            return False
+    return True
 
 
 def _period_plan(plan: Plan, index: TableIndex, lookup: _Lookup, note: str | None) -> Built:

@@ -18,8 +18,10 @@ tests/test_graph_parity.py.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
+from datetime import date
 
 import kosis_chat.shared.patterns  # noqa: F401  first: puts src/ on the path when kosis_ai is not installed (S6 removes)
 from kosis_chat.analyze.rules import build_plan
@@ -27,6 +29,8 @@ from kosis_chat.config import Settings, load_settings, settings_from_llm
 from kosis_chat.graph.build import StatContext, build_graph, run
 from kosis_chat.graph.legacy import FALLBACK_PROMPT, Chatbot, add_usage, answer_of  # noqa: F401  add_usage: old name
 from kosis_chat.graph.spans import llm_attributes
+from kosis_chat.judge.question import region_short
+from kosis_chat.shared.periods import period_cap  # T3-107
 from kosis_chat.llm import compose  # the old path kept: pipeline.VERSION is kosis_chat.llm.compose.VERSION (Phase 2)
 from kosis_chat.llm.calls import ModelAccess
 from kosis_chat.llm.model import STATUS_API_ERROR, STATUS_INPUT_TOO_LONG, STATUS_TIMEOUT, LLMClient
@@ -148,7 +152,34 @@ class StatPipeline:
 
         On a file-backed table (T1-31 S3) a plan the model could not write is refused, not sent to the fallback
         chatbot; a plan call that failed (timeout, API error, input too long) raises RuntimeError there, as
-        MultiStatPipeline.ask does (on a table in memory the fallback's failed call ends the same way at api)."""
+        MultiStatPipeline.ask does (on a table in memory the fallback's failed call ends the same way at api).
+        T3-99 D3 (PlanPolicy.single_mode "chain"): a question of several values is first read value by value
+        (_chain_one); when that does not answer, the graph answers as before. T3-106 (PlanPolicy.region_short):
+        places are read by their names without 시/군/구 for this question when it is on. T3-107 (PlanPolicy.period_cap):
+        the period left open is not after today when it is on."""
+        with region_short(self.policy.region_short == "on"), period_cap(self._cap_date(), question):
+            return self._ask_policy(question, golden_scope)
+
+    def _cap_date(self) -> date | None:
+        """T3-107: the date the open period is capped at: PlanPolicy.today, else today; None when period_cap is off."""
+        return (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
+
+    def _ask_policy(self, question: str, golden_scope: dict | None = None) -> Answer:
+        """ask under the policy's reading of places (T3-106): single_mode first, then the graph."""
+        if self.policy.single_mode == "chain":
+            done = self._chain_one(question, time.perf_counter(), golden_scope)
+            if done is not None:
+                return done
+            answer = self._ask(question, golden_scope)
+            record = getattr(self, "_chain_record", ([], None))[1]
+            if record is not None:  # why the values were not read one by one, kept as a span
+                answer = replace(answer, decision_metadata={**answer.decision_metadata,
+                                                            "spans": [*answer.decision_metadata.get("spans", []), record]})
+            return answer
+        return self._ask(question, golden_scope)
+
+    def _ask(self, question: str, golden_scope: dict | None = None) -> Answer:
+        """One question through the stat graph (ask without single_mode)."""
         llm = self._model_access()
         started = time.perf_counter()
         context = StatContext(llm=llm, chatbot=lambda: self.fallback, build=build_plan,  # this module's: tests swap it
@@ -162,6 +193,41 @@ class StatPipeline:
                 raise RuntimeError(f"the plan's model call failed: {failed[-1]}")
         return answer_of(state, table_meta=self.table.meta, prompt_version=self.prompt_version,
                          fallback_prompt=FALLBACK_PROMPT)
+
+
+def _chain_one_of(self: StatPipeline, question: str, started: float, golden_scope: dict | None) -> Answer | None:
+    """T3-99 D3 one table (analyze/per_table.py answer_chain_one): every value through this table's graph (_ask), the
+    formula by code. None when the question is one value or a step fails; what happened is kept as a span."""
+    from kosis_chat.analyze import per_table
+    from kosis_chat.graph.legacy import to_answer
+    from kosis_chat.judge.schemas import Verdict
+
+    index = self.resources.index
+    line = per_table.table_line(index, self.table.meta.tbl_nm)
+    allowed = " ".join([*(v for a in index.axes.values() for v in a.labels.values()), *index.periods])
+    model = _plan_access(self) or self._model_access()
+    stat, meta = per_table.answer_chain_one(question, line, allowed, lambda q: self._ask(q, golden_scope), model)
+    calls = meta.pop("calls", [])
+    part_spans = meta.pop("part_spans", [])
+    kept = {k: v for k, v in meta.items() if k != "route"}
+    record = {"name": "per_table", "start_ms": 0.0, "duration_ms": 0.0, "status": "ok" if stat is not None else "fallback",
+              "attributes": {"per_table": json.dumps(kept, ensure_ascii=False, default=str)[:3000]}}
+    self._chain_record = (calls, record if stat is None else None)
+    if stat is None:
+        return None
+    from kosis_chat.render.text import final_text_multi
+
+    # the sentence with its '출처:' line; one table: the answer's source is that table alone (sources stays empty)
+    stat = stat.model_copy(update={"text": final_text_multi(stat.text, stat.sources), "sources": []})
+    answer = to_answer(stat, Verdict(outcome="answered", final=False), {**self.decision_metadata, "route": "chain_one",
+                                                                       "per_table": kept},
+                       list(calls), started, table_meta=self.table.meta, prompt_version=self.prompt_version)
+    answer.decision_metadata["spans"] = [*answer.decision_metadata.get("spans", []),
+                                         *(s for spans in part_spans for s in spans), record]
+    return answer
+
+
+StatPipeline._chain_one = _chain_one_of
 
 
 class MultiStatPipeline:
@@ -217,10 +283,20 @@ class MultiStatPipeline:
         return self._graph
 
     def ask(self, question: str) -> Answer:
-        """One question through the multi-table graph; RuntimeError when the plan's model call failed."""
+        """One question through the multi-table graph; RuntimeError when the plan's model call failed. T3-106: places
+        read as PlanPolicy.region_short says, as in the one-table ask; T3-107: PlanPolicy.period_cap, as there."""
+        cap = (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
+        with region_short(self.policy.region_short == "on"), period_cap(cap, question):
+            return self._ask_multi(question)
+
+    def _ask_multi(self, question: str) -> Answer:
         from kosis_chat.graph.multi import run_multi
 
         started = time.perf_counter()
+        if self.policy.multi_mode == "per_table":  # T3-99 D3: table by table, the linking formula by code
+            done = self._per_table(question, started)
+            if done is not None:
+                return done
         context = StatContext(llm=self._model_access(), policy=self.policy, plan_llm=_plan_access(self))
         state = run_multi(self.graph, question, context=context,
                           meta={**self.decision_metadata, "route": "rules"}, started=started)
@@ -229,6 +305,50 @@ class MultiStatPipeline:
                   if state.meta.get(k) in (STATUS_TIMEOUT, STATUS_API_ERROR, STATUS_INPUT_TOO_LONG)]
         if failed:
             raise RuntimeError(f"the multi-table plan's model call failed: {failed[-1]}")
-        return answer_of(state, table_meta=self.resources.table.meta, prompt_version=self.prompt_version,
-                         fallback_prompt=FALLBACK_PROMPT)
+        answer = answer_of(state, table_meta=self.resources.table.meta, prompt_version=self.prompt_version,
+                           fallback_prompt=FALLBACK_PROMPT)
+        if self.policy.multi_mode == "per_table" and getattr(self, "_per_table_meta", None):
+            record = {"name": "per_table", "start_ms": 0.0, "duration_ms": 0.0, "status": "fallback",
+                      "attributes": {"per_table": json.dumps(self._per_table_meta, ensure_ascii=False, default=str)[:3000]}}
+            answer = replace(answer, decision_metadata={**answer.decision_metadata, "per_table": self._per_table_meta,
+                                                        "spans": [*answer.decision_metadata.get("spans", []), record]})
+        return answer
+
+    def _per_table(self, question: str, started: float) -> Answer | None:
+        """T3-99 D3 (PlanPolicy.multi_mode "per_table", analyze/per_table.py): every table answers its own sub-question
+        through the one-table pipeline and code computes the formula linking them. None (the one-plan graph answers)
+        when a part is not answered or the formula cannot be computed; what happened is kept for the metadata."""
+        from kosis_chat.analyze import per_table
+        from kosis_chat.graph.legacy import to_answer
+        from kosis_chat.graph.multi import with_sources
+        from kosis_chat.judge.schemas import Verdict
+
+        if not hasattr(self, "_parts"):
+            policy = self.policy.model_copy(update={"multi_mode": "plan"})
+            self._parts = [StatPipeline(r.table, client=self.client, settings=self.settings, org_id=r.org_id,
+                                        retry_interval=self.retry_interval, llm=self.llm, policy=policy)
+                           for r in self.resources.tables]
+        lines = []
+        for r in self.resources.tables:
+            items = list(r.index.axes.get("항목").labels.values())[:12] if "항목" in r.index.axes else []
+            dims = [n for n in r.index.axes if n != "항목"]
+            lines.append(f"{r.table.meta.tbl_nm} | 항목: {', '.join(items)} | 분류: {', '.join(dims)}"
+                         + (f" | 단위: {', '.join(r.index.units[:4])}" if r.index.units else ""))
+        model = _plan_access(self) or self._model_access()
+        stat, meta = per_table.answer_per_table(question, list(zip(lines, self.resources.tables)),
+                                                lambda q, i: self._parts[i].ask(q), model)
+        calls = meta.pop("calls", [])
+        part_spans = meta.pop("part_spans", [])
+        self._per_table_meta = {k: v for k, v in meta.items() if k != "route"}
+        if stat is None:
+            return None
+        stat = with_sources(stat, self.resources)
+        answer = to_answer(stat, Verdict(outcome="answered", final=False), {**self.decision_metadata, "route": "per_table",
+                                                                           "per_table": self._per_table_meta},
+                           list(calls), started, table_meta=self.resources.table.meta, prompt_version=self.prompt_version)
+        record = {"name": "per_table", "start_ms": 0.0, "duration_ms": 0.0, "status": "ok",
+                  "attributes": {"per_table": json.dumps(self._per_table_meta, ensure_ascii=False, default=str)[:3000]}}
+        answer.decision_metadata["spans"] = [*answer.decision_metadata.get("spans", []),
+                                             *(s for spans in part_spans for s in spans), record]
+        return answer
 

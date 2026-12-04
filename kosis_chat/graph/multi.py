@@ -68,8 +68,10 @@ def plan_multi_node(res: MultiResources) -> Callable:
     def plan_multi_llm(state: StatState, runtime) -> dict:
         ctx = _ctx(runtime)
         written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=called_before(state.records),
-                                                  layout=ctx.policy.plan_layout), res, llm=ctx.planner)
+                                                  layout=ctx.policy.plan_layout,
+                                                  names=ctx.policy.multi_names == "on"), res, llm=ctx.planner)
         out = {"records": list(written.calls), "meta": written.meta, "step_route": written.route}
+        trace = _refusal_trace(written)  # T3-99 D0: why a multi-table plan was not answered, on its plan spans
         if written.route == "placed":
             placed = written.placed
             kind = None if placed.plan.present == "table" else placed.plan.present
@@ -85,8 +87,29 @@ def plan_multi_node(res: MultiResources) -> Callable:
             problems = written.meta.get("plan_retry_problems") or written.meta.get("plan_problems") or []
             out |= {"refusal": Refusal(reason="class_mismatch", message=FAILED_MESSAGE, available="; ".join(problems) or None),
                     "meta": written.meta | {"route": "llm_plan_multi+failed"}, "step_route": "refused"}
+        if trace:
+            out["meta"] = out["meta"] | {"refusal_kind": trace["refusal_kind"]}
+            out = adapters._with_attributes(out, trace, span="analyze.llm_plan")
         return out
     return plan_multi_llm
+
+
+def _refusal_trace(written) -> dict:
+    """T3-99 D0: what kept a multi-table plan from an answer, as span attributes (text, every exporter keeps it):
+    refusal_kind plan_failed (no plan placed after the rewrite) | calc_refused (the calculation refused the plan) |
+    model_failed (a model call failed), the problems of both attempts, and the calculation's refusal. Nothing changes
+    what is answered or refused."""
+    if written.route == "placed" or written.route == "clarify":
+        return {}
+    meta = written.meta
+    kind = ("calc_refused" if written.route == "refused" else
+            "model_failed" if any(k.endswith("_status") for k in meta) else "plan_failed")
+    out = {"refusal_kind": kind,
+           "plan_problems": " | ".join(meta.get("plan_problems") or [])[:1500] or None,
+           "plan_retry_problems": " | ".join(meta.get("plan_retry_problems") or [])[:1500] or None}
+    if written.refusal is not None:
+        out |= {"calc_refusal_reason": written.refusal.reason, "calc_refusal": (written.refusal.message or "")[:500]}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def compute_node(res: MultiResources) -> Callable:

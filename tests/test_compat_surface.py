@@ -322,7 +322,9 @@ LLM_CONFIG_FIELDS = ("api_key", "model", "provider", "temperature", "max_tokens"
                      "base_url", "thinking_effort")  # plans/T1-28.md 입출력 계약
 # The fields Phase 3 builds a PlanPolicy with (backend/app/config.py stat_policy): T1-34, then T3-79's.
 PLAN_POLICY_FIELDS = ("confidence", "fallback", "plan_layout", "plan_llm", "group_sum",
-                      "fill_log", "today", "rank_totals", "cond_fill", "ask_kind", "json_plan", "json_checks")
+                      "fill_log", "today", "rank_totals", "cond_fill", "ask_kind", "json_plan", "json_checks",
+                      "plan_shape", "conf_gate", "multi_names", "multi_mode", "single_mode", "ask_shape",
+                      "region_short", "period_cap")  # T3-106, T3-107
 PIPELINE_MEMBERS = ("ask", "client", "org_id", "table", "prompt_version", "system_prompt", "answer_model",
                     "decision_metadata", "settings", "retry_interval")
 CONFTEST_NAMES = ("write_table", "household_rows", "pop_rows", "PARQUET_COLUMNS", "CATALOG_COLUMNS")

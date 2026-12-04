@@ -295,3 +295,128 @@ def test_a_filled_plan_is_not_graded(tables):
     assert answer.decision_metadata["route"] == "llm_fill"
     names = [s["name"] for s in answer.decision_metadata["spans"]]
     assert "analyze.fill_grade" not in names and "analyze.llm_plan" not in names
+
+
+# ---------------------------------------------------------------- T3-99: group_sum "chain" (gsum)
+
+
+@pytest.mark.parametrize("question", ["2022년 30대 남편과 아내 비교해줘", "2022년 30대 남편과 아내 차이는?",
+                                      "2022년 서울 30대 남편과 아내 비교해줘"])
+def test_a_group_over_two_items_is_summed_then_compared_by_the_rules(res, question):
+    r = res["FAKE79_COUPLE"]
+    out = ruled(r, question, group_sum=True, group_chain=True)
+    assert out.route == "built" and out.rule.pattern == "gsum"
+    _, facts, done = computed(r, out)
+    region = ("11",) if "서울" in question else ("00",)
+    husband = summed(r, "T1", 시도별=region, 연령별=THIRTIES)
+    wife = summed(r, "T2", 시도별=region, 연령별=THIRTIES)
+    sums = [f for f in facts.values() if f.derivation and f.derivation.count("+") == 9]
+    assert sorted(f.value for f in sums) == sorted([husband, wife])
+    last = facts[done.computed.main[-1]]
+    assert last.value == abs(husband - wife) and last.derivation.count("-") == 1
+
+
+def test_group_chain_off_leaves_it_to_the_model_as_before(res):
+    out = ruled(res["FAKE79_COUPLE"], "2022년 30대 남편과 아내 비교해줘", group_sum=True)
+    assert out.route == "unresolved"
+
+
+def test_group_chain_never_adds_a_rate(res):
+    out = ruled(res["FAKE79_RATE"], "2022년 30대 남자와 여자 고용률 비교", group_sum=True, group_chain=True)
+    assert out.route == "unresolved"
+
+
+# ---------------------------------------------------------------- T3-99: an end over interval names ("3명 이상")
+
+SIZES = (("0", "계"), ("1", "1명"), ("2", "2명"), ("3", "3~4명"), ("5", "5명 이상"))
+KINDS = (("0", "전체"), ("1", "남성"), ("2", "여성"))
+
+
+def interval_rows(item, unit, percent):
+    out = []
+    for kind, _ in KINDS:
+        parts = [10 + int(kind), 20, 30 + 2 * int(kind), 40 - 3 * int(kind)]
+        values = ([100.0] + [round(p * 100 / sum(parts), 1) for p in parts]) if percent else [sum(parts), *parts]
+        for (code, label), v in zip(SIZES, values):
+            out.append({"period": "2022", "item_id": item, "item_name": "비율" if percent else "사람수", "unit": unit,
+                        "value_raw": str(v), "value": v, "dim1_name": "특성별", "dim1_code": kind,
+                        "dim1_label": dict(KINDS)[kind], "dim2_name": "아는 사람 수", "dim2_code": code,
+                        "dim2_label": label})
+    return out
+
+
+@pytest.fixture(scope="module")
+def interval_res(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("intervals") / "data"
+    meta = {"survey_name": "가상 조사", "organization": "가상 기관", "period": "년", "url": "https://example.invalid/t"}
+    return {tbl: load_resources(load_table(write_table(folder, tbl, interval_rows("T1", unit, pct),
+                                                       meta | {"table_name": f"가상 아는 사람 수 {unit}"})), "101")
+            for tbl, unit, pct in (("FAKE99_COUNT", "명", False), ("FAKE99_SHARE", "%", True))}
+
+
+def cell(r, kind, size):
+    return next(c.value for c in r.table.cells if c.dim_codes == {"특성별": kind, "아는 사람 수": size})
+
+
+@pytest.mark.parametrize("tbl", ["FAKE99_COUNT", "FAKE99_SHARE"])
+def test_an_end_over_interval_names_is_summed_per_target_then_compared(interval_res, tbl):
+    r = interval_res[tbl]
+    asked = "비율을" if tbl == "FAKE99_SHARE" else "사람수를"
+    out = ruled(r, f"2022년 3명 이상인 {asked} 남성과 여성 비교해줘", group_sum=True, group_chain=True)
+    assert out.route == "built" and out.rule.pattern == "gsum" and out.rule.codes["아는 사람 수"] == ["3", "5"]
+    _, facts, done = computed(r, out)
+    men, women = (round(cell(r, k, "3") + cell(r, k, "5"), 6) for k in ("1", "2"))
+    last = facts[done.computed.main[-1]]
+    assert round(last.value, 1) == round(abs(men - women), 1)
+    assert last.unit == ("%p" if tbl == "FAKE99_SHARE" else "명")
+
+
+def test_an_end_below_over_interval_names(interval_res):
+    r = interval_res["FAKE99_COUNT"]
+    out = ruled(r, "2022년 남성 중 아는 사람 수가 4명 이하인 사람은?", group_sum=True, group_chain=True)
+    assert out.rule.codes["아는 사람 수"] == ["1", "2", "3"]
+
+
+def test_an_end_the_names_do_not_meet_is_not_read(interval_res):
+    r = interval_res["FAKE99_COUNT"]  # 4명 이상: '3~4명' would count 3명 too
+    out = ruled(r, "2022년 아는 사람 수가 4명 이상인 남성과 여성 비교해줘", group_sum=True, group_chain=True)
+    assert out.rule.pattern != "gsum"
+
+
+def test_interval_ends_need_the_chain_switch(interval_res):
+    out = ruled(interval_res["FAKE99_COUNT"], "2022년 아는 사람 수가 3명 이상인 남성과 여성 비교해줘", group_sum=True)
+    assert out.rule.pattern != "gsum"
+
+
+
+
+# ---------------------------------------------------------------- T3-99: ask_shape (R1 "X의 비율", R2 "둘 중 어디가 더")
+
+
+def test_r1_the_share_of_a_named_part_of_its_category(res):
+    r = res["FAKE79_HOME"]  # made-up values: the engine's own check (a part over 100%) is not this test's
+    question = "2022년 서울 등록 가구의 단독의 비율은?"
+    out = ruled(r, question, ask_shape=True)
+    assert out.rule.type == "share" and out.rule.over == "주거형태별" and out.route == "built"
+    selects = [s.cells[0] for s in out.built.plan.steps if s.op == "select"]
+    assert selects == ["FAKE79_HOME|A1|11|1|2022", "FAKE79_HOME|A1|11|0|2022"]  # 단독 over 합계, 서울 fixed
+    assert [s.fn for s in out.built.plan.steps if s.op == "combine"] == ["share"]
+    assert ruled(r, question).rule.type != "share"  # off: as before
+
+
+def test_r2_two_named_targets_compared_not_ranked(res):
+    r = res["FAKE79_HOME"]
+    question = "2022년 서울과 부산 중 단독 등록 가구가 어디가 더 많아?"
+    off, on = ruled(r, question), ruled(r, question, ask_shape=True)
+    assert on.rule.type == "compare"
+    if off.rule.type == "extreme":  # the reading this changes
+        (*_, last), facts, _ = computed(r, on)
+        seoul = summed(r, "A1", 시도별=("11",), 주거형태별=("1",))
+        busan = summed(r, "A1", 시도별=("26",), 주거형태별=("1",))
+        assert any(f.derivation and f.value == abs(seoul - busan) for f in facts.values())
+
+
+def test_r2_keeps_a_ranking_of_the_most(res):
+    out = ruled(res["FAKE79_HOME"], "2022년 서울과 부산 중 단독 등록 가구가 가장 많은 곳은?", ask_shape=True)
+    assert out.rule.type != "compare"
+

@@ -44,17 +44,26 @@ def render_parts(parts: list, result: StatResult) -> str:
     return "".join(out).strip()
 
 
+def _span(first_last: str) -> str:
+    """T3-107: '2020~2024' -> '2020~2024년' (as before); months -> '2026년 1월~9월' (span_text)."""
+    first, _, last = first_last.partition("~")
+    if len(first) == 4 and len(last) == 4:
+        return f"{first_last}년"
+    return span_text(first, last or first)
+
+
 def default_sentence(applied: dict[str, str]) -> str:
     """The conditions the rules chose, in one sentence written by code."""
     out = []
     for key, value in applied.items():
         parsed = defaults.parse_period(value) if key == defaults.PERIOD_KEY else None
         if parsed is not None and parsed[0] == "previous":
-            out.append(f"질문에 시점이 없어 가장 최근 시점인 {parsed[1][0]}년을 그 직전 시점 {parsed[1][1]}년과 비교합니다.")
+            out.append(f"질문에 시점이 없어 가장 최근 시점인 {period_text(parsed[1][0])}을 그 직전 시점 "
+                       f"{period_text(parsed[1][1])}과 비교합니다.")  # T3-107: a month as '2026년 9월'
         elif parsed is not None and parsed[0] == "latest":
-            out.append(f"질문에 시점이 없어 가장 최근 시점인 {parsed[1][0]}년 기준으로 답합니다.")
+            out.append(f"질문에 시점이 없어 가장 최근 시점인 {period_text(parsed[1][0])} 기준으로 답합니다.")
         elif parsed is not None and parsed[0] == "recent":
-            out.append(f"질문에 시점이 없어 최근 {parsed[1][0]}개 시점({parsed[1][1]}년)으로 답합니다.")
+            out.append(f"질문에 시점이 없어 최근 {parsed[1][0]}개 시점({_span(parsed[1][1])})으로 답합니다.")
         else:
             out.append(f"질문에 없는 조건은 {defaults.DEFAULT_KEYS.get(key, key)} {value} 기준으로 답합니다.")
     return " ".join(out)

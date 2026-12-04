@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kosis_chat.analyze import confidence, pick, plan_guard
+from kosis_chat.analyze import conf_gate, confidence, pick, plan_guard, plan_shape
 from kosis_chat.analyze.node import step_plan_pick, step_plan_write_llm
 from kosis_chat.analyze.rules import build_plan
 from kosis_chat.analyze.schemas import (
@@ -117,6 +117,38 @@ def _gives_percent(placed) -> bool:
     return any("%" in units.get(i, "") for i in placed.computed.main)
 
 
+def _shaped(question: str, plan, res: StatResources, policy: PlanPolicy, out: dict, route: str = "rules+shape",
+            span: str = "analyze.rules") -> dict:
+    """T3-95 (PlanPolicy.plan_shape "on"): the rules' plan checked for the shape of its answer (analyze/plan_shape.py).
+    The codes go on the "analyze.rules" span; with confidence "model" / "model_wide" a plan that fails goes to the
+    model's own plan with the problems as hints (route "rules+shape"), unless it goes there already. Nothing is refused,
+    and a fault in the checks costs no answer (recorded on the span)."""
+    if policy.plan_shape != "on" or out.get("step_route") not in (None, "built"):
+        return out
+    try:
+        problems = plan_shape.shape_problems(question, res.index, plan)
+    except Exception as exc:  # noqa: BLE001  recorded, never raised (as in _graded)
+        return _with_attributes(out, {"plan_shape": "error", "plan_shape_error": type(exc).__name__}, span)
+    if not problems:
+        return out
+    out = _with_attributes(out, {"plan_shape": ",".join(plan_shape.codes_of(problems))}, span)
+    if policy.confidence in _HANDS_OVER:
+        meta = {**out.get("meta", {}), "route": route}
+        out = out | {"step_route": "suspect", "meta": meta, "hints": list(dict.fromkeys([*out.get("hints", []), *problems]))}
+    return out
+
+
+def _gate(question: str, plan, res: StatResources, policy: PlanPolicy, built, graded):
+    """T3-100 G0 (PlanPolicy.conf_gate "on"): (the grade with conf_gate's signals, their hints, their doubts); the grade
+    as it was and nothing more with "off"."""
+    if policy.conf_gate != "on":
+        return graded, [], []
+    extra = conf_gate.signals(question, res.index, plan, built)
+    if not extra:
+        return graded, [], []
+    return (conf_gate.merged(graded, extra), conf_gate.hints(question, res.index, plan, built), conf_gate.doubts(extra))
+
+
 def _graded(question: str, rule, res: StatResources, policy: PlanPolicy, started: float, built=None) -> dict:
     """What plan_rules adds for a plan the rules placed when the policy grades it (T1-34 P1-b): the grade and its
     signals on the "analyze.rules" span, the caveat texts of a suspect plan (`doubts`), and with policy "model" the
@@ -125,9 +157,10 @@ def _graded(question: str, rule, res: StatResources, policy: PlanPolicy, started
     The grade is new on the service path, so a fault in it must not cost the answer: it is recorded on the span
     (confidence "error") and the rules' plan goes on as it did before T1-34."""
     try:
-        graded = confidence.grade_plan(question, res.index, rule)
-        doubts = confidence.doubt_texts(graded) if graded.grade == "suspect" else []
-        hints = confidence.hints(graded) if graded.grade == "suspect" else []
+        base = confidence.grade_plan(question, res.index, rule)
+        graded, gate_hints, gate_doubts = _gate(question, rule, res, policy, built, base)  # T3-100 G0
+        doubts = [*confidence.doubt_texts(base), *gate_doubts] if graded.grade == "suspect" else []
+        hints = [*confidence.hints(base), *gate_hints] if graded.grade == "suspect" else []
         # T1-36 (policy "model_wide"): what no signal covers also goes to the model's plan (confidence.open_hints)
         # T3-87 (policy.ask_kind "full"): a rate asked and not computed goes there too, with "model" as well
         wide, rate = policy.confidence == "model_wide", _checks_rates(policy)
@@ -195,7 +228,8 @@ def _cond_filled(state: StatState, rules: PlanRulesOut, started: float, ctx: Sta
     rule, policy = rules.rule, ctx.policy
     out: PlanPickOut = step_plan_pick(
         PlanPickIn(rule=rule, built=rules.built, unresolved=rules.unresolved or [], mode=policy.cond_fill,
-                   default_applied=state.verdict.default_applied, group_sum=policy.group_sum == "on", today=policy.today,
+                   default_applied=state.verdict.default_applied, group_sum=policy.group_sum != "off",
+                   group_chain=policy.group_sum == "chain", ask_shape=policy.ask_shape == "on", today=policy.today,
                    rank_totals=policy.rank_totals == "on", called=called_before(state.records),
                    log=policy.fill_log == "on", ask_kind=policy.ask_kind != "off"), res, llm=ctx.planner, build=ctx.build)
     plan, built, done = out.plan, out.built, out.done
@@ -217,11 +251,13 @@ def _cond_filled(state: StatState, rules: PlanRulesOut, started: float, ctx: Sta
         said = plan.said
         if out.route == "picked":  # what a pair says is accounted for, also where Plan.said could not hold it (pick.apply)
             said = {**said, "": [*said.get("", []), *pick.read_words(done, out.meta["pick"].get("words", []))]}
-        graded = confidence.grade_plan(state.question, res.index, plan.model_copy(update={"said": said}))
+        base = confidence.grade_plan(state.question, res.index, plan.model_copy(update={"said": said}))
+        graded, gate_hints, gate_doubts = _gate(state.question, plan, res, policy, built, base)  # T3-100 G0
         # with confidence "off" only what the pick looks for is said: the other doubts are that policy's
         every = policy.confidence != "off"
-        doubts = pick.doubts(done, graded, every=every) if done is not None else confidence.doubt_texts(graded) if every else []
-        hints = confidence.hints(graded) if graded.grade == "suspect" else []
+        doubts = pick.doubts(done, base, every=every) if done is not None else confidence.doubt_texts(base) if every else []
+        doubts = [*doubts, *gate_doubts]
+        hints = [*confidence.hints(base), *gate_hints] if graded.grade == "suspect" else []
         opened = []
         wide, rate = policy.confidence == "model_wide", _checks_rates(policy)
         if wide or rate:  # only the words the pick left unread: no second call for the ones it settled
@@ -280,9 +316,9 @@ def _shadow(state: StatState, rules: PlanRulesOut, ctx: StatContext, res: StatRe
     return out
 
 
-def _with_attributes(out: dict, extra: dict[str, Any]) -> dict:
-    """The same step result with more attributes on its "analyze.rules" span."""
-    records = [r.model_copy(update={"attributes": {**r.attributes, **extra}}) if r.name == "analyze.rules" else r
+def _with_attributes(out: dict, extra: dict[str, Any], span: str = "analyze.rules") -> dict:
+    """The same step result with more attributes on its `span` span ("analyze.rules"; the fill's own spans for T3-95)."""
+    records = [r.model_copy(update={"attributes": {**r.attributes, **extra}}) if r.name.startswith(span) else r
                for r in out.get("records", [])]
     return out | {"records": records}
 
@@ -297,7 +333,9 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
 
     def planned(state: StatState, ctx: StatContext) -> tuple[dict, PlanRulesOut]:
         rules, started = timed(step, PlanRulesIn(question=state.question, default_applied=state.verdict.default_applied,
-                                                 group_sum=ctx.policy.group_sum == "on", today=ctx.policy.today,
+                                                 group_sum=ctx.policy.group_sum != "off",
+                                                 group_chain=ctx.policy.group_sum == "chain",
+                                                 ask_shape=ctx.policy.ask_shape == "on", today=ctx.policy.today,
                                                  rank_totals=ctx.policy.rank_totals == "on",
                                                  ask_kind=ctx.policy.ask_kind != "off"), res, build=ctx.build)
         if ctx.policy.json_plan == "first":  # T3-91: the rules' plan is kept beside the model's, never answered
@@ -305,13 +343,16 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
             return {"rule": rules.rule, "plan": rules.rule, "built": None, "step_route": "suspect", "records": [span],
                     "meta": {"route": "llm_plan_first"}}, rules
         if ctx.policy.cond_fill != "off":
-            return _cond_filled(state, rules, started, ctx, res), rules
+            filled = _cond_filled(state, rules, started, ctx, res)
+            return _shaped(state.question, filled["plan"], res, ctx.policy, filled), rules
         rule = rules.rule
         out = {"rule": rule, "plan": rule, "built": rules.built, "step_route": rules.route}
         if rules.route == "built" and ctx.policy.confidence != "off":
-            return out | _graded(state.question, rule, res, ctx.policy, started, rules.built), rules
+            return _shaped(state.question, rule, res, ctx.policy,
+                           out | _graded(state.question, rule, res, ctx.policy, started, rules.built)), rules
         if rules.route == "built":
-            return out | {"records": [step_span("analyze.rules", started, type=rule.type)]}, rules
+            return _shaped(state.question, rule, res, ctx.policy,
+                           out | {"records": [step_span("analyze.rules", started, type=rule.type)]}), rules
         return out | {"unresolved": rules.unresolved, "meta": {"unresolved": rules.unresolved},
                       "records": [step_span("analyze.rules", started, "error", type=rule.type, unresolved=rules.unresolved)]}, rules
     return plan_rules
@@ -337,6 +378,10 @@ def plan_fill_llm_node(step: Step, res: StatResources) -> Callable:
                "step_route": filled.route}
         if (hint := _fill_rate_hint(state.question, filled, res, ctx.policy)) is not None:
             out |= {"step_route": "suspect", "hints": [*state.hints, hint], "meta": filled.meta | {"route": RATE_FILL_ROUTE}}
+        elif filled.route == "built":  # T3-95 (12/2 wiring): the fill's plan is checked as the rules' plan is
+            out = _shaped(state.question, filled.plan, res, ctx.policy, out, route="llm_fill+shape", span="analyze.llm_fill")
+            if out["step_route"] == "suspect":
+                out["hints"] = list(dict.fromkeys([*state.hints, *out["hints"]]))
         return out
     return plan_fill_llm
 
@@ -351,7 +396,8 @@ def plan_write_llm_node(step: Step, res: StatResources) -> Callable:
         written = step(PlanWriteIn(question=state.question, rule=state.rule, called=called_before(state.records),
                                    hints=list(state.hints), layout=ctx.policy.plan_layout, today=ctx.policy.today,
                                    rank_totals=ctx.policy.rank_totals == "on", near=json_plan, blank=first_plan,
-                                   guard=json_plan and ctx.policy.json_checks == "on"), res, llm=ctx.planner)
+                                   guard=json_plan and ctx.policy.json_checks == "on",
+                                   shape=ctx.policy.plan_shape == "on"), res, llm=ctx.planner)
         if ctx.policy.json_plan == "shadow" and written.placed is not None:  # T3-91: would the checks have kept this plan
             said = {"shadow.plan_guard": _guarded_codes(state.question, state.rule, written.placed.query_plan, res)}
             written = written.model_copy(update={"calls": [

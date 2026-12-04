@@ -5,6 +5,7 @@ T1-28 S3a: moved here from judge/messages.py (a re-export shim now)."""
 from __future__ import annotations
 
 from kosis_chat.shared import defaults
+from kosis_chat.shared.periods import shown  # T3-107
 
 REFUSAL_MESSAGES = {
     "no_period": "이 통계표에는 {asked} 자료가 없어 답할 수 없습니다.",
@@ -53,10 +54,11 @@ def _default_text(value: str) -> str:
         return value
     kind, groups = parsed
     if kind == "previous":
-        return f"가장 최근 시점 {groups[0]}과 그 직전 시점 {groups[1]}"
+        return f"가장 최근 시점 {shown(groups[0])}과 그 직전 시점 {shown(groups[1])}"
     if kind == "latest":
-        return f"가장 최근 시점 {groups[0]}"
-    return f"최근 {groups[0]}개 시점 {groups[1]}"
+        return f"가장 최근 시점 {shown(groups[0])}"
+    first, _, last = groups[1].partition("~")  # T3-107: months as '2026년 9월', years as they are
+    return f"최근 {groups[0]}개 시점 {shown(first)}~{shown(last)}" if last else f"최근 {groups[0]}개 시점 {shown(first)}"
 
 
 def default_note(applied: dict[str, str]) -> str:

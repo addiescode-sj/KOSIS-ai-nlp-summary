@@ -22,7 +22,7 @@ from kosis_chat.chart.vega import HIGHLIGHT, OTHER, SCHEMA, WIDTH, _bars, _base,
 from kosis_chat.compute import Computed
 from kosis_chat.shared.labels import fact_label, item_label
 from kosis_chat.shared.numbers import format_fact, format_number  # noqa: F401
-from kosis_chat.shared.periods import period_text, span_text
+from kosis_chat.shared.periods import period_text, shown, span_text
 
 from kosis_ai.schemas import ChartPoint, ChartSeries, ChartSpec, Fact, QuestionType  # isort: skip
 
@@ -47,7 +47,7 @@ def _differing(rows: list[tuple[dict, str | None]]) -> list[str]:
     keys = [k for k in dict.fromkeys(k for dims, _ in rows for k in dims) if len({dims.get(k) for dims, _ in rows}) > 1]
     if keys:
         return [" ".join(item_label(dims.get(k, "")) for k in keys).strip() for dims, _ in rows]
-    return [f"{period}" for _, period in rows]
+    return [shown(f"{period}") for _, period in rows]  # T3-107: a month as '2026년 9월'
 
 
 def _common(rows: list[tuple[dict, str | None]]) -> str:
@@ -56,25 +56,28 @@ def _common(rows: list[tuple[dict, str | None]]) -> str:
     shared = {k: v for k, v in dims.items() if all(d.get(k) == v for d, _ in rows)}
     periods = {p for _, p in rows}
     label = fact_label(Fact(id="x", dims=shared, note="title"))
-    year = f"{rows[0][1]}년 " if len(periods) == 1 and rows[0][1] else ""
+    year = f"{period_text(rows[0][1])} " if len(periods) == 1 and rows[0][1] else ""  # T3-107: not '202609년'
     return f"{year}{label}".strip()
 
 
 def _value(computed: Computed, by_id: dict[str, Fact]) -> ChartSpec | None:
     f = by_id[computed.main[0]]
-    if len(computed.series) < 2:
-        return _spec("bar", _common([(f.dims or {}, f.period)]) or "값", f.unit, [_point(fact_label(f) or f"{f.period}", f, True)],
+    # T3-107: a table of years and months keeps both in one series ('2026', '202601', ..., '2027'): the timeline is
+    # drawn with the periods of the asked value's kind only (years for a year, months for a month)
+    series = [p for p in computed.series if not f.period or len(p["period"]) == len(f.period)]
+    if len(series) < 2:
+        return _spec("bar", _common([(f.dims or {}, f.period)]) or "값", f.unit, [_point(fact_label(f) or shown(f"{f.period}"), f, True)],
                      [f.id], computed, orientation="horizontal", sort="-x")
-    points = [_point(p["period"], f.model_copy(update={"value": p["value"]}), p["period"] == f.period,
-                     link=p["period"] == f.period and p["value"] == f.value, period=p["period"]) for p in computed.series]
-    return _spec("timeline", f"{fact_label(f)} ({f.period}년 강조)".strip(), f.unit, points, [f.id], computed)
+    points = [_point(shown(p["period"]), f.model_copy(update={"value": p["value"]}), p["period"] == f.period,
+                     link=p["period"] == f.period and p["value"] == f.value, period=p["period"]) for p in series]
+    return _spec("timeline", f"{fact_label(f)} ({period_text(f.period or '')} 강조)".strip(), f.unit, points, [f.id], computed)
 
 
 def _trend(computed: Computed, by_id: dict[str, Fact]) -> ChartSpec | None:
     points = sorted((f for f in computed.result.facts if f.source_ref and f.value is not None), key=lambda f: f.period or "")
     series = [f for f in points if f.dims == by_id[computed.main[0]].dims]
     ends = {computed.main[0], computed.main[1]}
-    drawn = [_point(f.period or "", f, f.id in ends, period=f.period) for f in series]
+    drawn = [_point(shown(f.period or ""), f, f.id in ends, period=f.period) for f in series]
     return _spec("line", f"{fact_label(series[0])} 추이", series[0].unit, drawn, [f.id for f in series], computed)
 
 
@@ -82,7 +85,11 @@ def _compare(computed: Computed, by_id: dict[str, Fact]) -> ChartSpec | None:
     a, b, diff = (by_id[i] for i in computed.main[:3])
     subject = diff.derivation.split("-")[0].strip()
     names = _differing([(a.dims or {}, a.period), (b.dims or {}, b.period)])
-    points = [_point(names[0], a, a.id == subject), _point(names[1], b, b.id == subject)]
+    # T3-107: two months compared: the label is the period text, the period stays the code (a line reads x from it);
+    # years as before (the label is the code)
+    by_period = names == [shown(f"{a.period}"), shown(f"{b.period}")] != [f"{a.period}", f"{b.period}"]
+    points = [_point(names[0], a, a.id == subject, period=a.period if by_period else None),
+              _point(names[1], b, b.id == subject, period=b.period if by_period else None)]
     return _spec("bar", f"{_common([(a.dims or {}, a.period), (b.dims or {}, b.period)])} 비교".strip(), a.unit, points,
                  [a.id, b.id], computed, orientation="vertical", sort=names)
 
@@ -143,7 +150,7 @@ def _one_term(computed: Computed, by_id: dict[str, Fact]) -> ChartSpec | None:
     cells = [by_id[i] for i in term.cell_ids]
     value = by_id[term.value_id]
     word = {"avg": "평균", "sum": "합계"}.get(term.agg or "", "")
-    points = [_point(f.period or "", f, True, period=f.period) for f in cells]
+    points = [_point(shown(f.period or ""), f, True, period=f.period) for f in cells]
     title = f"{fact_label(cells[0])} {_span_name(term)} {word} {format_fact(value)}".replace("  ", " ").strip()
     return _spec("timeline", title, cells[0].unit, points, [f.id for f in cells] + [value.id], computed)
 

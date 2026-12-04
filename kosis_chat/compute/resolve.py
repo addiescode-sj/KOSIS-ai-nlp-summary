@@ -22,6 +22,7 @@ from kosis_chat.prepare.store import CellKey, MemoryStore, store_of
 from kosis_chat.shared import cautions as caution_strings
 from kosis_chat.shared.events import event_key as _key
 from kosis_chat.shared.events import load_events
+from kosis_chat.shared.periods import capped
 from kosis_chat.judge import messages
 from kosis_chat.judge.question import ITEM_AXIS, Axis
 
@@ -218,6 +219,8 @@ def resolve_select_cells(table: TableInput, step: SelectStep, lookup: EventLooku
     if step.periods is None:
         cautions.append(caution_strings.DEFAULT_LATEST)
     periods = resolve_periods(spec, index.periods, table.meta.period_type, lookup, cautions)
+    if step.periods is None:  # T3-107: the latest asked by no one: not after today when PlanPolicy.period_cap is on
+        periods = capped(periods)
     names = [n for n in index.axes if n != ITEM_AXIS]
     combos = list(product(codes[ITEM_AXIS], *(codes[n] for n in names)))
     # Every cell the select may read, in one request to the store (the periods below are a subset of these).
