@@ -12,7 +12,9 @@ import re
 
 from kosis_chat.compute import Computed
 from kosis_chat.shared.numbers import direction, is_change
+from kosis_chat.shared.labels import item_label
 from kosis_chat.shared.patterns import FACT_ID, NUMBER  # T1-28 S2b: NUMBER was defined here (the same text)
+from kosis_chat.shared.rank_n import place_keys, rank_n_on
 
 from kosis_ai.schemas import FactPart, TextPart  # isort: skip
 
@@ -50,6 +52,38 @@ def _over_time(fact, by_id: dict) -> bool:
     return a is not None and b is not None and a.dims == b.dims and a.period != b.period
 
 
+_SIDO_TAIL = re.compile(r"(?:특별자치시|특별자치도|특별시|광역시)$")
+
+
+def place_names(computed: Computed) -> dict[str, str]:
+    """T3-109 S2b: fact id of each ranked place -> the name that tells it apart from another place (the label they
+    differ on; a share ranking's derived fact takes its part cell's labels). Empty for fewer than two places."""
+    by_id = {f.id: f for f in computed.result.facts}
+    keys = [k for k in place_keys(computed.picked) if computed.picked[k] in by_id]
+
+    def cell(fact):
+        if fact.source_ref or not fact.derivation:
+            return fact
+        return by_id.get(FACT_ID.findall(fact.derivation)[0], fact)
+
+    cells = {k: cell(by_id[computed.picked[k]]) for k in keys}
+    names: dict[str, str] = {}
+    for k in keys if len(keys) >= 2 else []:
+        other = cells[keys[1] if k == keys[0] else keys[0]]
+        label = next((v for n, v in (cells[k].dims or {}).items() if (other.dims or {}).get(n) != v), None)
+        if label:
+            names[computed.picked[k]] = item_label(label)
+    return names
+
+
+def unnamed_places(parts: list, computed: Computed) -> list[str]:
+    """T3-109 S2b (PlanPolicy.rank_n): ranked places the text cites without saying whose value it is."""
+    text = "".join(p.text for p in parts if isinstance(p, TextPart))
+    cited = {p.fact_id for p in parts if isinstance(p, FactPart)}
+    return [f"{{{i}}}({name})" for i, name in place_names(computed).items()
+            if i in cited and name not in text and _SIDO_TAIL.sub("", name) not in text]
+
+
 def verify(parts: list, computed: Computed) -> list[str]:
     problems: list[str] = []
     by_id = {f.id: f for f in computed.result.facts}
@@ -76,4 +110,6 @@ def verify(parts: list, computed: Computed) -> list[str]:
             problems.append(f"{{{i}}}는 증가인데 감소로 씀")
         if way == "감소" and _UP.search(text) and not _DOWN.search(text):
             problems.append(f"{{{i}}}는 감소인데 증가로 씀")
+    if rank_n_on() and (unnamed := unnamed_places(parts, computed)):  # T3-109 S2b: off checks as before
+        problems.append(f"순위 사실의 이름이 문장에 없음: {', '.join(unnamed)} (각 곳의 이름을 함께 씁니다)")
     return problems

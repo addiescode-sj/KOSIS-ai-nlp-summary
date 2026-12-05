@@ -18,6 +18,7 @@ from kosis_chat.shared.patterns import FACT_ID  # isort: skip
 from kosis_chat.shared.periods import period_text  # isort: skip
 from kosis_chat.compose import prompts  # isort: skip
 from kosis_chat.compute import Computed  # isort: skip
+from kosis_chat.shared.rank_n import place_keys, rank_n_on  # isort: skip
 
 from kosis_ai.schemas import Fact, FactPart, TextPart  # isort: skip
 from kosis_chat.compose.schemas import ComposeOutput  # isort: skip  # re-export: moved in T1-28 S1b
@@ -28,6 +29,8 @@ EXAMPLE = prompts.load(prompts.COMPOSE_EXAMPLE)
 RETRY = prompts.load(prompts.COMPOSE_RETRY)
 # '{f3}' in the model's sentence: the shared FACT_ID inside braces (T1-28 S2b; the pattern text is unchanged).
 _PLACEHOLDER = re.compile(rf"\{{\s*({FACT_ID.pattern})\s*\}}")
+# T3-109 S2b (PlanPolicy.rank_n): a ranked fact is said with its name (verify.py unnamed_places checks it)
+RANK_RULE = "- 순위 사실(— 가장 높음, 두 번째, 3번째 …)은 모두 넣고, 각각 그 곳의 이름을 값 바로 앞에 씁니다(예: 서울특별시({f1}))."
 
 
 def fact_line(fact: Fact, main: bool, context: bool = False) -> str:
@@ -47,6 +50,9 @@ def user_prompt(question: str, computed: Computed, cautions: list[str] | None = 
     shown = set(context_ids or [])
     lines = [fact_line(f, f.id in computed.main, f.id in shown) for f in computed.result.facts]
     extra = "\n\n[주의]\n" + "\n".join(f"- {c}" for c in cautions) if cautions else ""
+    # T3-109 S2b: off, the prompt as before; on, only a ranking that kept 3+ places (not a comparison's two picks)
+    if rank_n_on() and len(place_keys(computed.picked)) >= 3:
+        extra += f"\n\n[순위]\n{RANK_RULE}"
     return f"[질문]\n{question}\n\n[사실 목록]\n" + "\n".join(lines) + extra + f"\n\n[출력 예]\n{EXAMPLE}"
 
 

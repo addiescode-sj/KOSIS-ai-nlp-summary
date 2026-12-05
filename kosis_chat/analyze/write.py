@@ -31,6 +31,8 @@ from kosis_chat.compute.resolve import EventLookup, NeedsClarify
 from kosis_chat.judge.question import FROM_TODAY, ITEM_AXIS, Axis, TableIndex, asked_periods, squash
 from kosis_chat.prepare.schemas import TableInput
 from kosis_chat.shared.patterns import SHARE_ASKED  # re-export: moved in T3-87
+from kosis_chat.shared.patterns import rank_places
+from kosis_chat.shared.rank_n import rank_n_on
 
 from kosis_ai.schemas import AggregateStep, CombineStep, MapStep, PlanV3, RankStep, SelectStep, TargetSpec  # isort: skip
 from kosis_chat.analyze.schemas import Placed  # isort: skip  # re-export: moved in T1-28 S1b
@@ -152,6 +154,29 @@ def checks_block(layout: str) -> str:
     return f"\n\n{CHECKS_HEAD}\n{CHECK_RULES}" if layout == "v3" else ""
 
 
+def rank_n_hint(question: str) -> str | None:
+    """T3-109 S2b (PlanPolicy.rank_n): the places a question asks for ("상위 3곳"), said to the model's plan; None when off
+    or the question asks for the first place only."""
+    places = rank_places(question) if rank_n_on() else None
+    if places is None or places[0] != "places":
+        return None
+    return (f'질문이 순위의 상위 {places[1]}곳을 묻습니다. rank 블록에 "keep": {places[1]}, "report": "places"를 적어 '
+            f"{places[1]}곳을 모두 답합니다.")
+
+
+def asked_places(question: str, plan: PlanV3) -> PlanV3:
+    """T3-109 S2b: a rank block of the model's plan keeps the first N places the question asks for (the rules' own
+    reading, shared/patterns.py rank_places), when it kept fewer and reported the first place only (the defaults
+    keep=2, report=first). As before when PlanPolicy.rank_n is off."""
+    places = rank_places(question) if rank_n_on() else None
+    if places is None or places[0] != "places":
+        return plan
+    n = places[1]
+    steps = [s.model_copy(update={"keep": n, "report": "places"})
+             if isinstance(s, RankStep) and s.report == "first" and s.keep < n else s for s in plan.steps]
+    return plan.model_copy(update={"steps": steps})
+
+
 def hints_block(hints: list[str] | None) -> str:
     return f"\n\n{HINTS_HEAD}\n" + "\n".join(f"- {h}" for h in hints) if hints else ""
 
@@ -161,6 +186,7 @@ def user_prompt(question: str, index: TableIndex, rule: Plan, hints: list[str] |
     """near (T3-91): menu_near. blank: nothing of the rules is shown (PlanPolicy.json_plan "first")."""
     if blank:
         rule, hints = Plan(question=question, type=None, codes={}, periods=[]), None
+    rank = rank_n_hint(question)  # T3-109 S2b: off adds nothing (the prompt as before)
     found = {n: [index.axes[n].labels[c].strip() for c in cs if c in index.axes[n].labels]
              for n, cs in rule.codes.items() if n in index.axes}
     events = ", ".join(f"{phrase} = {start}" for phrase, start in rule.events)
@@ -172,6 +198,7 @@ def user_prompt(question: str, index: TableIndex, rule: Plan, hints: list[str] |
         + ("" if blank else f"\n[규칙으로 찾은 것] (참고, 틀릴 수 있음)\n유형={rule.type}, 분류={found}, 시점={rule.periods}")
         + (f", 사건={events}" if events else "")
         + hints_block(hints)
+        + (f"\n\n[순위]\n{rank}" if rank else "")
     )
     if layout in ("v2", "v3", "v4"):
         return (f"{EXAMPLES_HEAD}\n{EXAMPLES}\n\n{table}{checks_block(layout)}\n\n[질문]\n{question}\n\n"
@@ -415,6 +442,7 @@ def place(question: str, plan: PlanV3, table: TableInput, index: TableIndex,
     computed answer and the problems (a soft failure): the caller says the problems back once and, when the second
     plan is no better, answers with this one."""
     plan, problems = normalized(plan, index)
+    plan = asked_places(question, plan)  # T3-109 S2b (PlanPolicy.rank_n; off: the plan as written)
     if rank_totals and not problems:
         plan, problems = _rank_without_totals(plan, index)
     if problems:

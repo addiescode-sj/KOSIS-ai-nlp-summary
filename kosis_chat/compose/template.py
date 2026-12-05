@@ -11,6 +11,7 @@ from kosis_chat.shared.numbers import derived_kind, direction, format_fact
 from kosis_chat.shared.periods import period_text, span_text
 from kosis_chat.shared.texts import josa
 from kosis_chat.shared.patterns import FACT_ID
+from kosis_chat.shared.rank_n import place_keys, rank_n_on
 
 from kosis_ai.schemas import Fact, FactPart, QuestionType, TextPart  # isort: skip
 
@@ -130,6 +131,9 @@ def _extreme(facts: list[Fact], computed: Computed) -> list:
         return f if f.source_ref else by_id[f.derivation.split("/")[0].strip(" ()+")]
 
     w, r = cell_of(winner), cell_of(runner) if runner else None
+    places = [by_id[computed.picked[k]] for k in place_keys(computed.picked)] if rank_n_on() else []  # off: as before
+    if len(places) >= 3 and all(p.id in computed.main for p in places):
+        return _places(places, [cell_of(p) for p in places], high="높음" in (winner.note or ""))
     word = "가장 높습니다" if "높음" in (winner.note or "") else "가장 낮습니다"
     name = _side(w, r) if r else fact_label(w)
     lead = f"{'' if name.endswith(('년', '월')) else _year(w)}{_common(w, r) if r else ''}".strip()
@@ -139,6 +143,19 @@ def _extreme(facts: list[Fact], computed: Computed) -> list:
     if runner and r:
         parts += [_t(f" 다음은 {_side(r, w)}("), _f(runner), _t(")입니다.")]
     return parts
+
+
+def _places(places: list[Fact], cells: list[Fact], high: bool) -> list:
+    """T3-109 S2b (PlanPolicy.rank_n): every place the question asked for, in order, each with its name and value:
+    '2024년 인구가 많은 순서로 경기도(…), 서울특별시(…), 부산광역시(…)입니다.'"""
+    first, second = cells[0], cells[1]
+    lead = f"{'' if _side(first, second).endswith(('년', '월')) else _year(first)}{_common(first, second)}".strip()
+    what = "비중이" if places[0].derivation else "값이"
+    parts = [_t(f"{lead} {what} " if lead else f"{what} "), _t(f"{'높은' if high else '낮은'} 순서로 ")]
+    for n, (place, cell) in enumerate(zip(places, cells)):
+        other = cells[1] if n == 0 else cells[0]
+        parts += [_t(f"{', ' if n else ''}{_side(cell, other)}("), _f(place), _t(")")]
+    return parts + [_t("입니다.")]
 
 
 # ---------------------------------------------------------------- patterns over periods
