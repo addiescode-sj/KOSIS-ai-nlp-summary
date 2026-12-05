@@ -23,6 +23,7 @@ from kosis_chat.compute import Computed
 from kosis_chat.shared.labels import fact_label, item_label
 from kosis_chat.shared.numbers import format_fact, format_number  # noqa: F401
 from kosis_chat.shared.periods import period_text, shown, span_text
+from kosis_chat.shared.rank_n import asked_keep
 
 from kosis_ai.schemas import ChartPoint, ChartSeries, ChartSpec, Fact, QuestionType  # isort: skip
 
@@ -131,6 +132,8 @@ def _extreme(computed: Computed, by_id: dict[str, Fact]) -> ChartSpec | None:
         order = sorted(range(len(points)), key=lambda n: ranking[n]["period"] or "")
         title = f"{fact_label(Fact(id='x', dims=ranking[0]['dims'], note='title'))} 시점별"
         return _spec("timeline", title, ranking[0]["unit"], [points[n] for n in order], fact_ids, computed)
+    if (keep := asked_keep(computed.plan)) is not None:  # T3-109 S2b (PlanPolicy.rank_n): "상위 3곳" draws 3 bars
+        points = points[:keep]
     title = _common([(r["dims"], r["period"]) for r in ranking])
     word = "비중" if by_id[computed.picked["winner"]].derivation else ""
     return _spec("bar", f"{title} {word} 순위".replace("  ", " ").strip(), ranking[0]["unit"], points, fact_ids, computed,

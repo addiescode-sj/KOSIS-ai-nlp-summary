@@ -161,7 +161,10 @@ class PlanPolicy(BaseModel):
     period_cap (T3-107): "on": the period a question leaves open (the latest, the recent points, "최근 N년") is not after
       today (today, else the date the question is asked): a projection table answers 2026 (else 2025), not 2072. A
       period the question names, and a question asking about the future (전망·예상·장래·추계·향후·앞으로·미래), as
-      before (shared/periods.py capped). "off": as before."""
+      before (shared/periods.py capped). "off": as before.
+    rank_n (T3-109 S2b): "on": a question asking for the first N places ("상위 3곳") keeps N places in the model's plan too,
+      its sentence names each place with its value (the template lists them; the model's sentence must name them, checked),
+      and its ranking chart draws those N bars, not a fixed 10 (shared/rank_n.py). "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -185,6 +188,7 @@ class PlanPolicy(BaseModel):
     ask_shape: Literal["off", "on"] = "off"
     region_short: Literal["off", "on"] = "off"
     period_cap: Literal["off", "on"] = "off"
+    rank_n: Literal["off", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -199,7 +203,7 @@ class PlanPolicy(BaseModel):
                 "plan_shape": self.plan_shape, "conf_gate": self.conf_gate, "multi_names": self.multi_names,
                 "multi_mode": self.multi_mode, "single_mode": self.single_mode,
                 "ask_shape": self.ask_shape, "region_short": self.region_short,
-                "period_cap": self.period_cap}
+                "period_cap": self.period_cap, "rank_n": self.rank_n}
 
 
 @dataclass(frozen=True)

@@ -30,6 +30,7 @@ from kosis_chat.graph.build import StatContext, build_graph, run
 from kosis_chat.graph.legacy import FALLBACK_PROMPT, Chatbot, add_usage, answer_of  # noqa: F401  add_usage: old name
 from kosis_chat.graph.spans import llm_attributes
 from kosis_chat.judge.question import region_short
+from kosis_chat.shared.rank_n import rank_n
 from kosis_chat.shared.periods import period_cap  # T3-107
 from kosis_chat.llm import compose  # the old path kept: pipeline.VERSION is kosis_chat.llm.compose.VERSION (Phase 2)
 from kosis_chat.llm.calls import ModelAccess
@@ -157,7 +158,8 @@ class StatPipeline:
         (_chain_one); when that does not answer, the graph answers as before. T3-106 (PlanPolicy.region_short):
         places are read by their names without 시/군/구 for this question when it is on. T3-107 (PlanPolicy.period_cap):
         the period left open is not after today when it is on."""
-        with region_short(self.policy.region_short == "on"), period_cap(self._cap_date(), question):
+        with (region_short(self.policy.region_short == "on"), period_cap(self._cap_date(), question),
+              rank_n(self.policy.rank_n == "on")):  # T3-109 S2b
             return self._ask_policy(question, golden_scope)
 
     def _cap_date(self) -> date | None:
@@ -286,7 +288,8 @@ class MultiStatPipeline:
         """One question through the multi-table graph; RuntimeError when the plan's model call failed. T3-106: places
         read as PlanPolicy.region_short says, as in the one-table ask; T3-107: PlanPolicy.period_cap, as there."""
         cap = (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
-        with region_short(self.policy.region_short == "on"), period_cap(cap, question):
+        with (region_short(self.policy.region_short == "on"), period_cap(cap, question),
+              rank_n(self.policy.rank_n == "on")):  # T3-109 S2b
             return self._ask_multi(question)
 
     def _ask_multi(self, question: str) -> Answer:
