@@ -24,9 +24,24 @@ def _number(value: float, digits: int | None) -> str:
     return f"{value:,.{digits}f}"
 
 
+# T3-110 R5: one unit string KOSIS gives two items of a table ("명 가임여자 1명당 명": 출생아수 and 합계출산율)
+_TWO_UNITS = re.compile(r"^(\S+)\s+(\S.*당\s*\S+)$")
+
+
+def display_unit(value: float, unit: str | None) -> str:
+    """The unit as it follows the number. Of a two-item unit, the count's for a whole number of 10 or more, else the
+    rate's; a unit "per" something ("천명당", "가임여자 1명당 명") or of several words goes in parentheses
+    ("5.0(천명당)"), so the sentence after it cannot run into it ("5천명당입니다")."""
+    if not unit:
+        return ""
+    if m := _TWO_UNITS.match(unit):
+        unit = m.group(1) if float(value).is_integer() and abs(value) >= 10 else m.group(2)
+    return f"({unit})" if unit.endswith("당") or " " in unit else unit
+
+
 def format_number(value: float, unit: str | None, digits: int | None = None) -> str:
     """'123,456가구' for a plain number (charts use it for values that are not facts of the answer)."""
-    return f"{_number(value, digits)}{unit or ''}"
+    return f"{_number(value, digits)}{display_unit(value, unit)}"
 
 
 def format_fact(fact: Fact) -> str:

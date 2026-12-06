@@ -396,6 +396,34 @@ def _interval_range(question: str, index: TableIndex) -> tuple[str, list[str]] |
 _SHARE_OF = re.compile(r"^(?:인|의|이|가)?(?:비율|비중)")
 
 
+# T3-110 R1 (PlanPolicy.ask_shape): "시도별 출생아 수" names a category with 별 and none of its names. Every name under
+# the category's total is asked (listed), not the total alone (agent QA55 A01: only 전국 230,028 was answered).
+_BY_AXIS = re.compile(r"(?<![가-힣])([가-힣]{2,6})별(?=$|[\s,.?!]|로|은|는|의|과|와|이|가)")
+_REGION_NOUNS = ("시도", "지역", "행정구역", "시군구", "광역")
+_NOT_A_PLACE = re.compile(r"국외|기타|미상|해외")
+
+
+def _by_axis(question: str, index: TableIndex, codes: dict[str, list[str]]) -> tuple[str, list[str]] | None:
+    """The category a "<category>별" asks every name of, and those names: the ones right under its total (else every
+    name but the totals), places abroad or unknown left out. None when the question names one of its names, the word
+    names no category, or fewer than two names would be listed."""
+    for m in _BY_AXIS.finditer(question):
+        word = m.group(1)
+        for name, axis in index.axes.items():
+            if name == ITEM_AXIS or len(axis.labels) < 3:
+                continue
+            total = _total(index, name)
+            if any(c != total for c in codes.get(name, [])):
+                continue
+            if not (_names_axis(word, name) or (axis.regional and word.startswith(_REGION_NOUNS))):
+                continue
+            names = (_children(index, name, total) if total else []) or without_totals(index, name, list(axis.labels))
+            names = [c for c in names if not _NOT_A_PLACE.search(axis.labels.get(c, ""))]
+            if len(names) >= 2:
+                return name, names
+    return None
+
+
 def _asked_shape(plan: Plan, index: TableIndex) -> None:
     """T3-99 (PlanPolicy.ask_shape): two shapes the rules read as something else, changed in place.
 
@@ -1028,6 +1056,9 @@ def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str]
         said = {found[1][0]: [squash(m.group(0)) for m in _RANGE_SAID.finditer(question)]}
     _drop_children(index, codes)
     _percent_only(question, index, codes)
+    listed = _by_axis(question, index, codes) if ask_shape else None  # T3-110 R1
+    if listed:
+        codes[listed[0]] = listed[1]
     default = dict(default_applied or {})
     # loop 18: the names and the table's words a label may stand before "의 몇 퍼센트" with (_of_percent_named)
     between = (*(m.form for m in parsed.matches), *_table_words(index))
@@ -1102,6 +1133,9 @@ def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str]
         return plan
     if plan.pattern is None and kind in ("trend", "compare") and _values_only(parsed, kind, codes):
         plan.type = "value"  # "2021년과 2023년 서울과 부산 인구 알려줘": the cells of every named target and period
+    if (listed and plan.pattern is None and plan.type in ("compare", "trend") and not COMPARE_WORDS.search(parsed.rest)
+            and not any(asked_comparison(parsed.rest))):
+        plan.type = "value"  # T3-110 R1: every name of the category at every asked period, listed (_listing)
     if kind == "extreme":
         plan.pick = pick_of(question)
         if _asks_period(question, index, plan.codes):

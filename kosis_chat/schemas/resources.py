@@ -153,7 +153,8 @@ class PlanPolicy(BaseModel):
       computed is answered by the one-table path as before. "plan": as before.
     ask_shape (T3-99): "on": the rules read two more shapes of a one-table question (analyze/rules.py _asked_shape): "X의
       비율/비중" of a count is X's share of its category, and "A와 B 중 어디가 더 ~" of two named targets is their
-      comparison (the difference), not a ranking. "off": as before.
+      comparison (the difference), not a ranking. T3-110: also "<category>별" of a category the question names none of
+      ("시도별 출생아 수") lists every name under the category's total, not the total alone. "off": as before.
     region_short (T3-106): "on": a place below the top level of a regional category is also read by its name without
       시/군/구 ("춘천" for '춘천시', judge/question.py match_labels, the table's own names only), and a place name several
       codes share takes the one under a region the question names, then the ones with values in the asked periods (the

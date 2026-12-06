@@ -10,6 +10,8 @@ T1-28 S3a: moved here from answer/render.py (a re-export shim now).
 
 from __future__ import annotations
 
+import re
+
 from kosis_chat.shared import defaults
 from kosis_chat.shared.labels import _HOUSEHOLD, fact_label, item_label  # noqa: F401
 from kosis_chat.shared.numbers import (  # noqa: F401
@@ -40,8 +42,21 @@ def render_parts(parts: list, result: StatResult) -> str:
         if isinstance(part, FactPart):
             out.append(format_fact(result.get(part.fact_id)))
         elif isinstance(part, TextPart):
-            out.append(part.text)
+            out.append(_without_repeated_unit(out[-1] if out else "", part.text))
     return "".join(out).strip()
+
+
+def _without_repeated_unit(before: str, text: str) -> str:
+    """T3-110 R5: the model wrote a unit again right after a number code wrote with it ("{f1}명으로", f1 = '47천명'):
+    the repeated unit is dropped ('47천명으로', not '47천명명으로'). Only the unit's last word, only at the start."""
+    word = before.rstrip(")").split()[-1] if before.rstrip(")").split() else ""
+    tail = next((t for t in ("명", "건", "가구", "개", "원", "세", "년", "%", "배", "호") if word.endswith(t)), None)
+    rest = text[len(tail):] if tail and text.startswith(tail) else None
+    return rest if rest is not None and _AFTER_UNIT.match(rest) else text
+
+
+# what follows a unit in a sentence: a particle or an ending, a mark, a space or the end ("명으로", "명입니다", "명,")
+_AFTER_UNIT = re.compile(r"$|[\s,.?!)]|으?로|이|가|은|는|을|를|입|였|에|의|과|와|보다|까지|부터|씩|이다|으며|이며|이고|이었")
 
 
 def _span(first_last: str) -> str:
