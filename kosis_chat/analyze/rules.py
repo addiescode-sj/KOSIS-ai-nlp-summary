@@ -401,6 +401,7 @@ _SHARE_OF = re.compile(r"^(?:인|의|이|가)?(?:비율|비중)")
 _BY_AXIS = re.compile(r"(?<![가-힣])([가-힣]{2,6})별(?=$|[\s,.?!]|로|은|는|의|과|와|이|가)")
 _REGION_NOUNS = ("시도", "지역", "행정구역", "시군구", "광역")
 _NOT_A_PLACE = re.compile(r"국외|기타|미상|해외")
+_BY_AXIS_MAX = 20  # ponytail: more names than the 17 provinces (+ a few) is not listed; the question reads as before
 
 
 def _by_axis(question: str, index: TableIndex, codes: dict[str, list[str]]) -> tuple[str, list[str]] | None:
@@ -419,7 +420,9 @@ def _by_axis(question: str, index: TableIndex, codes: dict[str, list[str]]) -> t
                 continue
             names = (_children(index, name, total) if total else []) or without_totals(index, name, list(axis.labels))
             names = [c for c in names if not _NOT_A_PLACE.search(axis.labels.get(c, ""))]
-            if len(names) >= 2:
+            if axis.regional and not word.startswith("시군구"):  # "시도별" on a 시군구 table: the provinces, not 300 places
+                names = [c for c in names if is_province(axis.labels.get(c, ""))] or names
+            if 2 <= len(names) <= _BY_AXIS_MAX:
                 return name, names
     return None
 
@@ -1056,7 +1059,9 @@ def _rule_plan(question: str, index: TableIndex, default_applied: dict[str, str]
         said = {found[1][0]: [squash(m.group(0)) for m in _RANGE_SAID.finditer(question)]}
     _drop_children(index, codes)
     _percent_only(question, index, codes)
-    listed = _by_axis(question, index, codes) if ask_shape else None  # T3-110 R1
+    # T3-110 R1; a trend or change ("시도별 출생아 수 추이", "변화") stays a trend of the total, not a listing
+    listed = (_by_axis(question, index, codes)
+              if ask_shape and not (TREND_WORDS.search(question) or CHANGE_ASKED.search(question)) else None)
     if listed:
         codes[listed[0]] = listed[1]
     default = dict(default_applied or {})

@@ -24,19 +24,20 @@ def _number(value: float, digits: int | None) -> str:
     return f"{value:,.{digits}f}"
 
 
-# T3-110 R5: one unit string KOSIS gives two items of a table ("명 가임여자 1명당 명": 출생아수 and 합계출산율)
-_TWO_UNITS = re.compile(r"^(\S+)\s+(\S.*당\s*\S+)$")
+# T3-110 R5: one unit string KOSIS gives two items of a table ("명 가임여자 1명당 명": 출생아수 and 합계출산율).
+# ponytail: only a count unit before a "...당 ..." rate (1B81A23 form); rate-only strings ("가임여자 1명당 명 해당 연령 ...",
+# "해당연령 천명당 건") are one unit and stay as they were (PR #33 review: they were split into "18가임여자").
+_TWO_UNITS = re.compile(r"^(명|건|가구|개|호|원)\s+(\S.*당\s*\S+)$")
 
 
 def display_unit(value: float, unit: str | None) -> str:
     """The unit as it follows the number. Of a two-item unit, the count's for a whole number of 10 or more, else the
-    rate's; a unit "per" something ("천명당", "가임여자 1명당 명") or of several words goes in parentheses
-    ("5.0(천명당)"), so the sentence after it cannot run into it ("5천명당입니다")."""
+    rate's in parentheses ("0.72(가임여자 1명당 명)"); any other unit as it is."""
     if not unit:
         return ""
     if m := _TWO_UNITS.match(unit):
-        unit = m.group(1) if float(value).is_integer() and abs(value) >= 10 else m.group(2)
-    return f"({unit})" if unit.endswith("당") or " " in unit else unit
+        return m.group(1) if float(value).is_integer() and abs(value) >= 10 else f"({m.group(2)})"
+    return unit
 
 
 def format_number(value: float, unit: str | None, digits: int | None = None) -> str:

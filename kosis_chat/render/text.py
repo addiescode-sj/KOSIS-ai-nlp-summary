@@ -50,6 +50,8 @@ def _without_repeated_unit(before: str, text: str) -> str:
     """T3-110 R5: the model wrote a unit again right after a number code wrote with it ("{f1}명으로", f1 = '47천명'):
     the repeated unit is dropped ('47천명으로', not '47천명명으로'). Only the unit's last word, only at the start."""
     word = before.rstrip(")").split()[-1] if before.rstrip(")").split() else ""
+    if not re.search(r"\d", word):  # only a number's unit ('47천명'), not a word that ends like one
+        return text
     tail = next((t for t in ("명", "건", "가구", "개", "원", "세", "년", "%", "배", "호") if word.endswith(t)), None)
     rest = text[len(tail):] if tail and text.startswith(tail) else None
     return rest if rest is not None and _AFTER_UNIT.match(rest) else text
