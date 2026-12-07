@@ -38,6 +38,8 @@ def span_of(record: Record, t0: float) -> dict:
         status = "ok" if record.status == STATUS_OK else "error"
         waited = record.slept + record.retry_wait_seconds
         attributes = {**llm_attributes(record.model, record.usage, record.attempts, record.status), **record.attributes}
+        if record.status != STATUS_OK and record.errors:  # T3-110: why the plan was not read (the reply itself is not kept)
+            attributes["llm.format_error"] = record.errors[-1][:300]
     else:
         status, waited, attributes = record.status, 0.0, record.attributes
     return {

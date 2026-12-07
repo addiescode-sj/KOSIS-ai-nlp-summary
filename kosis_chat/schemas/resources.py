@@ -153,7 +153,8 @@ class PlanPolicy(BaseModel):
       computed is answered by the one-table path as before. "plan": as before.
     ask_shape (T3-99): "on": the rules read two more shapes of a one-table question (analyze/rules.py _asked_shape): "X의
       비율/비중" of a count is X's share of its category, and "A와 B 중 어디가 더 ~" of two named targets is their
-      comparison (the difference), not a ranking. "off": as before.
+      comparison (the difference), not a ranking. T3-110: also "<category>별" of a category the question names none of
+      ("시도별 출생아 수") lists every name under the category's total, not the total alone. "off": as before.
     region_short (T3-106): "on": a place below the top level of a regional category is also read by its name without
       시/군/구 ("춘천" for '춘천시', judge/question.py match_labels, the table's own names only), and a place name several
       codes share takes the one under a region the question names, then the ones with values in the asked periods (the
@@ -164,7 +165,11 @@ class PlanPolicy(BaseModel):
       before (shared/periods.py capped). "off": as before.
     rank_n (T3-109 S2b): "on": a question asking for the first N places ("상위 3곳") keeps N places in the model's plan too,
       its sentence names each place with its value (the template lists them; the model's sentence must name them, checked),
-      and its ranking chart draws those N bars, not a fixed 10 (shared/rank_n.py). "off": as before."""
+      and its ranking chart draws those N bars, not a fixed 10 (shared/rank_n.py). "off": as before.
+    unit_label (T3-110 R5): "on": a unit follows its number as shared/numbers.display_unit writes it (a two-item unit
+      string such as "명 가임여자 1명당 명" gives the item's own unit; a unit "per" something or of several words goes
+      in parentheses, "4.5(천명당)"), and a unit the model wrote again right after a number is dropped ("47천명명"
+      -> "47천명", render/text.py). Sentences, templates and charts alike. "off": as before (units glued as they are)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -189,6 +194,7 @@ class PlanPolicy(BaseModel):
     region_short: Literal["off", "on"] = "off"
     period_cap: Literal["off", "on"] = "off"
     rank_n: Literal["off", "on"] = "off"
+    unit_label: Literal["off", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -203,7 +209,8 @@ class PlanPolicy(BaseModel):
                 "plan_shape": self.plan_shape, "conf_gate": self.conf_gate, "multi_names": self.multi_names,
                 "multi_mode": self.multi_mode, "single_mode": self.single_mode,
                 "ask_shape": self.ask_shape, "region_short": self.region_short,
-                "period_cap": self.period_cap, "rank_n": self.rank_n}
+                "period_cap": self.period_cap, "rank_n": self.rank_n,
+                "unit_label": self.unit_label}
 
 
 @dataclass(frozen=True)
