@@ -9,7 +9,7 @@ adds both to the question's record in the order they come.
 
 from __future__ import annotations
 
-from kosis_chat.analyze import confidence, event_lookup, fill, multi, pick, plan_guard, plan_shape, write
+from kosis_chat.analyze import confidence, event_lookup, fill, multi, pick, plan_guard, write
 from kosis_chat.analyze.rules import AGE_UNREAD, GROUP_OF_TARGETS, NOT_ADDABLE, PERIOD_AXIS, UNSAID, Plan, Unresolved, build_plan, rule_plan
 from kosis_chat.analyze.schemas import (
     ConfidenceIn,
@@ -325,10 +325,8 @@ def step_plan_write_llm(inp: PlanWriteIn, res: StatResources, *, llm: ModelAcces
         # the checks are asked of the first plan only: the retry is taken as it computes
         placed = write.place(inp.question, result.value, res.table, res.index, lookup,
                              checks=inp.layout in ("v3", "v4") and key == "plan", strict=inp.layout == "v4",
-                             rank_totals=inp.rank_totals, ranked=ranked, shape=inp.shape)
+                             rank_totals=inp.rank_totals, ranked=ranked)
         found = guarded(placed)
-        if inp.shape and (shapes := plan_shape.codes_of(placed.problems)):  # T3-95: the codes on this plan's span
-            calls[-1] = calls[-1].model_copy(update={"attributes": {**calls[-1].attributes, "plan_shape": ",".join(shapes)}})
         problems = [*placed.problems, *found.hard, *(found.soft if key == "plan" else [])]  # soft: said back once
         if not problems:
             return out("placed", placed=placed, doubts=found.doubts)
@@ -340,9 +338,6 @@ def step_plan_write_llm(inp: PlanWriteIn, res: StatResources, *, llm: ModelAcces
         user = write.retry_prompt(user, problems)
     if soft is not None:
         meta["plan_checks_kept_first"] = True
-        if inp.shape and plan_shape.codes_of(meta.get("plan_checks", [])):  # T3-95: answered, with a doubt said
-            meta["plan_shape_left"] = plan_shape.codes_of(meta["plan_checks"])
-            kept_doubts = [*kept_doubts, plan_shape.DOUBT]
         return out("placed", placed=soft, doubts=kept_doubts)
     # what several codes could be is asked back; an event nobody knows, or a plan that is still wrong, is not
     if clarify is not None and len(clarify.options) >= 2:
@@ -367,7 +362,7 @@ def step_plan_multi_llm(inp: PlanMultiIn, res: MultiResources, *, llm: ModelAcce
     def out(route, **kw) -> PlanMultiOut:
         return PlanMultiOut(calls=calls, meta=meta, route=route, **kw)
 
-    user = multi.user_prompt(inp.question, res, layout=inp.layout, names=inp.names)
+    user = multi.user_prompt(inp.question, res, layout=inp.layout, names=inp.names, hints=inp.hints)
     last = refusal = None
     for key in ("plan", "plan_retry"):
         result, call = llm.ask(f"analyze.llm_{key}", multi.SYSTEM_PROMPT, user, PlanV3,

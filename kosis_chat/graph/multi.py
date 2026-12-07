@@ -1,7 +1,7 @@
 """The multi-table graph (T1-30): a question over two or three tables, beside the one-table graph (graph/build.py).
 
     START -> judge -(final)-> answer_final -> END
-                   -(plan)-> plan_multi_llm -(placed)-> compute -> caveats -> compose_llm <-> verify -> compose_done
+                   -(plan)-> plan_multi_llm -(placed)-> compute -> plan_check -> caveats -> compose_llm <-> verify -> compose_done
                                             -(clarify | refused | failed)-> answer_final         -> template -> compose_done
                                                                           caveats -> chart
              [compose_done, chart] -> render -> END
@@ -10,6 +10,8 @@ The one-table graph is not changed: a question with one table never reaches this
 question-level rules (judge/rules.py judge_multi); the plan is the model's (analyze/multi.py, no rules' plan, no
 compact-v2 fallback); compose_llm, verify, template and chart are the one-table nodes as they are (they read the
 computed facts only). The answer names every table: StatAnswer.sources (source = the first) and one '출처:' line.
+T3-112 (PlanPolicy.plan_check): plan_check checks the computed answer and, when it fails, asks the multi-table plan once
+more with the reason as a hint inside the node (as the one-table graph's plan_check); "off": it only passes on.
 """
 
 from __future__ import annotations
@@ -19,7 +21,9 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from kosis_chat.analyze import plan_check, write
 from kosis_chat.analyze.node import step_plan_multi_llm
+from kosis_chat.analyze.rules import rule_plan
 from kosis_chat.analyze.schemas import Plan, PlanMultiIn
 from kosis_chat.chart.node import step_chart
 from kosis_chat.compose.caveats import caveats_of
@@ -38,10 +42,11 @@ from kosis_chat.render.text import final_text_multi
 from kosis_chat.schemas.resources import MultiResources
 from kosis_chat.schemas.state import StatState, called_before
 
-from kosis_ai.schemas import Refusal, StatAnswer, StatQuery  # isort: skip
+from kosis_ai.schemas import Caveat, Refusal, StatAnswer, StatQuery  # isort: skip
 
-# The longest path: judge plan_multi_llm compute caveats, compose_llm + verify per attempt, template, compose_done, render.
-LONGEST_PATH = 8 + 2 * COMPOSE_MAX_ATTEMPTS
+# The longest path: judge plan_multi_llm compute plan_check caveats, compose_llm + verify per attempt, template,
+# compose_done, render.
+LONGEST_PATH = 9 + 2 * COMPOSE_MAX_ATTEMPTS
 RECURSION_LIMIT = 2 * LONGEST_PATH
 FAILED_MESSAGE = "주어진 표들을 함께 읽어 이 질문을 계산하는 방법을 정하지 못했습니다."
 
@@ -126,6 +131,73 @@ def compute_node(res: MultiResources) -> Callable:
     return compute
 
 
+def tables_text(question: str, res: MultiResources) -> str:
+    """T3-112: every table as the checker sees it: name, units, the categories with the names nearest to the question
+    (write.menu_near over the rules' reading, as the plan's prompt with multi_names) and the periods."""
+    blocks = []
+    for label, r in zip(res.labels, res.tables):
+        units = f"\n[단위] {', '.join(r.index.units[:6])}" if r.index.units else ""
+        blocks.append(f"[표 {label}] {r.table.meta.tbl_nm}{units}\n{write.menu_near(question, r.index, rule_plan(question, r.index))}"
+                      f"\n[시점] {write._periods_line(r.index)}")
+    return "\n\n".join(blocks)
+
+
+def _query(question: str, kind, built, computed) -> StatQuery:
+    periods = sorted({f.period for f in computed.result.facts if f.source_ref and f.period})
+    return StatQuery(question=question, type=kind, periods=periods, plan=built.plan)
+
+
+def plan_check_node(res: MultiResources) -> Callable:
+    """T3-112: the one-table graph's plan_check for several tables (graph/adapters.py plan_check_node): the check, the
+    multi-table plan once more with the reason as a hint, its check; the first answer with plan_check.DOUBT otherwise.
+    A failed call of the second plan is kept in the records only (not in meta plan_status, which would raise)."""
+    def plan_check_step(state: StatState, runtime) -> dict:
+        ctx = _ctx(runtime)
+        mode = ctx.policy.plan_check
+        if mode == "off":
+            return {"step_route": "ok"}
+        records: list = []
+
+        def checked(kind, built, computed, called: bool):
+            try:  # a fault while the check's text is made: no check, it passes
+                reply, call, meta = plan_check.check(state.question, plan=plan_check.plan_text(kind, built.plan),
+                                                     facts=plan_check.facts_text(computed.result.facts, computed.main),
+                                                     table=tables_text(state.question, res), llm=ctx.planner,
+                                                     today=ctx.policy.today, called=called)
+            except Exception as exc:  # noqa: BLE001  recorded, never raised
+                return None, {"status": "error", "error": type(exc).__name__}
+            if call is not None:
+                records.append(call)
+            return reply, meta
+
+        reply, first = checked(state.plan.type, state.built, state.computed, called_before(state.records))
+        if mode == "shadow" or reply is None or reply.ok:
+            return {"records": records, "meta": {"plan_check": first}, "step_route": "ok"}
+        try:
+            written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=True, layout=ctx.policy.plan_layout,
+                                                      names=ctx.policy.multi_names == "on", hints=[plan_check.hint(reply)]),
+                                          res, llm=ctx.planner)
+            records.extend(written.calls)
+            again: dict = {"replan": written.route}
+            if written.route == "placed":
+                placed = written.placed
+                kind = None if placed.plan.present == "table" else placed.plan.present
+                reply2, second = checked(kind, placed.built, placed.computed, True)
+                again["check"] = second
+                if reply2 is None or reply2.ok:
+                    meta = {"type": kind, "pattern": placed.built.pattern,
+                            "plan": placed.built.plan.model_dump(mode="json", exclude_none=True),
+                            "route": "check+llm_plan_multi", "plan_check": first | {"again": again}}
+                    return {"records": records, "meta": meta, "step_route": "ok",
+                            "plan": Plan(question=state.question, type=kind, codes={}, periods=[]), "built": placed.built,
+                            "computed": placed.computed, "query": _query(state.question, kind, placed.built, placed.computed)}
+        except Exception as exc:  # noqa: BLE001  the second plan failed: the first answer stands
+            again = {"replan": "error", "error": type(exc).__name__}
+        return {"records": records, "step_route": "ok", "doubts": list(dict.fromkeys([*state.doubts, plan_check.DOUBT])),
+                "meta": {"plan_check": first | {"again": again}, "route": f"{state.meta.get('route') or 'llm_plan_multi'}+check_kept"}}
+    return plan_check_step
+
+
 class _Cells:
     """Every table's cells seen as one, for caveats_of, which only looks up the cited cells by source_ref: each table's
     own store is asked once, and on a ref two tables share the later table's cell wins."""
@@ -144,6 +216,8 @@ class _Cells:
 def caveats_node(res: MultiResources) -> Callable:
     def caveats(state: StatState) -> dict:
         found = caveats_of(state.computed, _Cells(res), [], [])
+        said = {c.text for c in found}  # T3-112: what plan_check says of a first answer kept (state.doubts)
+        found = [*found, *(Caveat(kind="default_applied", text=t) for t in getattr(state, "doubts", []) if t not in said)]
         shown = [c.text for c in found]
         return {"caveats_out": found, "shown": shown, "context_ids": []}
     return caveats
@@ -181,6 +255,7 @@ def build_multi_graph(res: MultiResources):
     g.add_node("judge", adapters.judge_node(step_judge_multi, res))
     g.add_node("plan_multi_llm", plan_multi_node(res))
     g.add_node("compute", compute_node(res))
+    g.add_node("plan_check", plan_check_node(res))  # T3-112
     g.add_node("caveats", caveats_node(res))
     g.add_node("compose_llm", adapters.compose_llm_node(step_compose_llm, res))
     g.add_node("verify", adapters.verify_node(step_verify, res))
@@ -194,7 +269,8 @@ def build_multi_graph(res: MultiResources):
     g.add_conditional_edges("judge", _route, {"final": "answer_final", "plan": "plan_multi_llm"})
     g.add_conditional_edges("plan_multi_llm", _route,
                             {"placed": "compute", "clarify": "answer_final", "refused": "answer_final"})
-    g.add_edge("compute", "caveats")
+    g.add_edge("compute", "plan_check")
+    g.add_edge("plan_check", "caveats")
     g.add_edge("caveats", "compose_llm")
     g.add_edge("caveats", "chart")
     g.add_conditional_edges("compose_llm", _route, {"verify": "verify", "template": "template"})

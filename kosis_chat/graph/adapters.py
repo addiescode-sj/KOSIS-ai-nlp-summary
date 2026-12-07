@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kosis_chat.analyze import conf_gate, confidence, pick, plan_guard, plan_shape
+from kosis_chat.analyze import conf_gate, confidence, pick, plan_check, plan_guard, table_rewrite, table_slots, write
 from kosis_chat.analyze.node import step_plan_pick, step_plan_write_llm
 from kosis_chat.analyze.rules import build_plan
 from kosis_chat.analyze.schemas import (
@@ -115,27 +115,6 @@ def _gives_percent(placed) -> bool:
     """Whether what the model's plan shows holds a percent."""
     units = {f.id: f.unit or "" for f in placed.computed.result.facts}
     return any("%" in units.get(i, "") for i in placed.computed.main)
-
-
-def _shaped(question: str, plan, res: StatResources, policy: PlanPolicy, out: dict, route: str = "rules+shape",
-            span: str = "analyze.rules") -> dict:
-    """T3-95 (PlanPolicy.plan_shape "on"): the rules' plan checked for the shape of its answer (analyze/plan_shape.py).
-    The codes go on the "analyze.rules" span; with confidence "model" / "model_wide" a plan that fails goes to the
-    model's own plan with the problems as hints (route "rules+shape"), unless it goes there already. Nothing is refused,
-    and a fault in the checks costs no answer (recorded on the span)."""
-    if policy.plan_shape != "on" or out.get("step_route") not in (None, "built"):
-        return out
-    try:
-        problems = plan_shape.shape_problems(question, res.index, plan)
-    except Exception as exc:  # noqa: BLE001  recorded, never raised (as in _graded)
-        return _with_attributes(out, {"plan_shape": "error", "plan_shape_error": type(exc).__name__}, span)
-    if not problems:
-        return out
-    out = _with_attributes(out, {"plan_shape": ",".join(plan_shape.codes_of(problems))}, span)
-    if policy.confidence in _HANDS_OVER:
-        meta = {**out.get("meta", {}), "route": route}
-        out = out | {"step_route": "suspect", "meta": meta, "hints": list(dict.fromkeys([*out.get("hints", []), *problems]))}
-    return out
 
 
 def _gate(question: str, plan, res: StatResources, policy: PlanPolicy, built, graded):
@@ -327,6 +306,9 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
     def plan_rules(state: StatState, runtime) -> dict:
         ctx = _ctx(runtime)
         out, rules = planned(state, ctx)
+        mode = ctx.policy.table_rewrite
+        if ctx.planner is not None and (mode == "always" or (mode != "off" and out.get("step_route") == "unresolved")):
+            out = rewritten(state, ctx, out)
         if ctx.policy.json_plan == "shadow":
             return _with_attributes(out, _shadow(state, rules, ctx, res))
         return out
@@ -344,17 +326,68 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                     "meta": {"route": "llm_plan_first"}}, rules
         if ctx.policy.cond_fill != "off":
             filled = _cond_filled(state, rules, started, ctx, res)
-            return _shaped(state.question, filled["plan"], res, ctx.policy, filled), rules
+            return filled, rules
         rule = rules.rule
         out = {"rule": rule, "plan": rule, "built": rules.built, "step_route": rules.route}
         if rules.route == "built" and ctx.policy.confidence != "off":
-            return _shaped(state.question, rule, res, ctx.policy,
-                           out | _graded(state.question, rule, res, ctx.policy, started, rules.built)), rules
+            return out | _graded(state.question, rule, res, ctx.policy, started, rules.built), rules
         if rules.route == "built":
-            return _shaped(state.question, rule, res, ctx.policy,
-                           out | {"records": [step_span("analyze.rules", started, type=rule.type)]}), rules
+            return out | {"records": [step_span("analyze.rules", started, type=rule.type)]}, rules
         return out | {"unresolved": rules.unresolved, "meta": {"unresolved": rules.unresolved},
                       "records": [step_span("analyze.rules", started, "error", type=rule.type, unresolved=rules.unresolved)]}, rules
+
+    def rewritten(state: StatState, ctx: StatContext, out: dict) -> dict:
+        """T3-104 (PlanPolicy.table_rewrite not "off"): the question the rules left unresolved, rewritten once in the
+        table's names and planned again: "slot" the model picks names from a numbered list and code writes them in
+        (analyze/table_slots.py), "on" the model writes the sentence (analyze/table_rewrite.py), "both" slot first and
+        then on. A reread plan is used only when the rules place it with no doubt (step_route "built": not "suspect", not
+        "unresolved"); the answer is still written for the question asked (state.question is not changed). Otherwise
+        the route of before, with the calls and what happened recorded (meta "rewrite": one entry per way tried)."""
+        records = list(out.get("records", []))
+        mode = ctx.policy.table_rewrite
+        ways = {"slot": ("slot",), "on": ("on",), "both": ("slot", "on"), "always": ("on",)}[mode]
+        tried: dict = {}
+        rule = out.get("rule")
+        if rule is not None and out.get("unresolved"):
+            rule = rule.model_copy(update={"unresolved": list(out["unresolved"])})
+        for way in ways:
+            meta: dict = {"status": "error"}
+            try:
+                called = called_before([*state.records, *records])
+                if way == "slot":
+                    sentence, call, meta = table_slots.ask(state.question, res.index, res.table.meta.tbl_nm, rule,
+                                                           ctx.planner, called=called)
+                else:
+                    sentence, call, meta = table_rewrite.ask(state.question, res.index, res.table.meta.tbl_nm,
+                                                             ctx.planner, called=called)
+                if call is not None:
+                    if ctx.policy.fill_log == "on":  # what comes from the question, only when the policy logs it
+                        logged = {f"rewrite.{k}": (v if isinstance(v, str) else repr(v))[:2000] for k, v in meta.items()}
+                        call = call.model_copy(update={"attributes": {**call.attributes, **logged}})
+                    records.append(call)
+                if sentence is not None:
+                    again, _ = planned(state.model_copy(update={"question": sentence}), ctx)
+                    meta["route"] = again.get("step_route")
+                    if again.get("step_route") == "built" and rule is not None and again.get("plan") is not None:
+                        if lost := table_rewrite.lost(rule, again["plan"], settled=out.get("step_route") == "built",
+                                                       index=res.index):
+                            meta["lost"] = lost  # the rewrite changed what the rules had read: not used
+                            meta["route"] = "lost"
+                    if meta["route"] == "built":
+                        meta["used"] = True
+                        tried[way] = meta
+                        # T3-112: only a rewrite that was used is shown to the checker beside the question (a
+                        # rewrite lost or not placed was not what the calculation read)
+                        again = again | {k: v.model_copy(update={"question": state.question})  # the question asked
+                                         for k in ("plan", "rule") if (v := again.get(k)) is not None
+                                         and getattr(v, "question", None) is not None}
+                        return again | {"records": [*records, *again.get("records", [])], "rewrite": sentence,
+                                        "meta": {**again.get("meta", {}), "rewrite": tried}}
+            except Exception as exc:  # noqa: BLE001  recorded, never raised: the route of before answers
+                meta = {"status": "error", "error": type(exc).__name__}
+            meta.setdefault("used", False)
+            tried[way] = meta
+        return out | {"records": records, "rewrite": None, "meta": {**out.get("meta", {}), "rewrite": tried}}
     return plan_rules
 
 
@@ -378,10 +411,6 @@ def plan_fill_llm_node(step: Step, res: StatResources) -> Callable:
                "step_route": filled.route}
         if (hint := _fill_rate_hint(state.question, filled, res, ctx.policy)) is not None:
             out |= {"step_route": "suspect", "hints": [*state.hints, hint], "meta": filled.meta | {"route": RATE_FILL_ROUTE}}
-        elif filled.route == "built":  # T3-95 (12/2 wiring): the fill's plan is checked as the rules' plan is
-            out = _shaped(state.question, filled.plan, res, ctx.policy, out, route="llm_fill+shape", span="analyze.llm_fill")
-            if out["step_route"] == "suspect":
-                out["hints"] = list(dict.fromkeys([*state.hints, *out["hints"]]))
         return out
     return plan_fill_llm
 
@@ -396,8 +425,7 @@ def plan_write_llm_node(step: Step, res: StatResources) -> Callable:
         written = step(PlanWriteIn(question=state.question, rule=state.rule, called=called_before(state.records),
                                    hints=list(state.hints), layout=ctx.policy.plan_layout, today=ctx.policy.today,
                                    rank_totals=ctx.policy.rank_totals == "on", near=json_plan, blank=first_plan,
-                                   guard=json_plan and ctx.policy.json_checks == "on",
-                                   shape=ctx.policy.plan_shape == "on"), res, llm=ctx.planner)
+                                   guard=json_plan and ctx.policy.json_checks == "on"), res, llm=ctx.planner)
         if ctx.policy.json_plan == "shadow" and written.placed is not None:  # T3-91: would the checks have kept this plan
             said = {"shadow.plan_guard": _guarded_codes(state.question, state.rule, written.placed.query_plan, res)}
             written = written.model_copy(update={"calls": [
@@ -442,8 +470,13 @@ def fallback_node(step: Step, res: StatResources) -> Callable:
 # ---------------------------------------------------------------- compute, caveats
 
 
+# T3-112: the calculation's refusals of a rules' (or the fill's) plan that the model's own plan may do better (its classes or
+# its units); a missing value is the table's answer and is said as it is
+REPLAN_REASONS = ("class_mismatch", "unit_mismatch", "not_aggregatable")
+
+
 def compute_node(step: Step, res: StatResources) -> Callable:
-    def compute(state: StatState) -> dict:
+    def compute(state: StatState, runtime) -> dict:
         source = to_source(res.table.meta, org_id=res.org_id)
         built = state.built
         meta = {"type": state.plan.type, "pattern": built.pattern,
@@ -454,10 +487,107 @@ def compute_node(step: Step, res: StatResources) -> Callable:
         if done.route == "refused":  # a refusal is an answer, not a failure
             span = step_span("compute", started, outcome="refused", reason=done.refusal.reason)
             route = {"route": f"{(state.meta | meta)['route']}+calc_refused"}
+            if (_ctx(runtime).policy.plan_check == "on" and state.computed is None
+                    and done.refusal.reason in REPLAN_REASONS):  # T3-112: the model's own plan once (plan_check)
+                out["step_route"] = "replan"
             return out | {"refusal": done.refusal, "records": [span], "meta": meta | route}
         span = step_span("compute", started, facts=len(done.computed.result.facts))
         return out | {"computed": done.computed, "alternatives": done.alternatives, "records": [span], "meta": meta}
     return compute
+
+
+def table_text(question: str, res: StatResources, plan) -> str:
+    """T3-112: the table as the checker sees it: its name, every category with the codes the plan read, the total and
+    the names nearest to the question (write.menu_near), its periods and its units. No cell value but the facts'."""
+    units = f"\n[단위] {', '.join(res.index.units[:6])}" if res.index.units else ""
+    try:
+        names = write.menu_near(question, res.index, plan)
+    except Exception:  # noqa: BLE001  a plan menu_near cannot read: the categories' first names
+        from kosis_chat.analyze.per_table import table_line
+        names = table_line(res.index, res.table.meta.tbl_nm)
+    return f"{res.table.meta.tbl_nm}\n{names}\n[시점] {write._periods_line(res.index)}{units}"
+
+
+def _checked(state: StatState, ctx: StatContext, res: StatResources, plan, built, computed, called: bool,
+             records: list) -> tuple[plan_check.CheckReply | None, dict]:
+    """One check of a computed plan (the call, if any, appended to records). A fault while the check's text is made
+    is a check that could not be made: it passes."""
+    try:
+        reply, call, meta = plan_check.check(
+            state.question, plan=plan_check.plan_text(getattr(plan, "type", None), built.plan),
+            facts=plan_check.facts_text(computed.result.facts, computed.main), table=table_text(state.question, res, plan),
+            llm=ctx.planner, rewrite=state.rewrite, today=ctx.policy.today, called=called)
+    except Exception as exc:  # noqa: BLE001  recorded, never raised
+        return None, {"status": "error", "error": type(exc).__name__}
+    if call is not None:
+        records.append(call)
+    return reply, meta
+
+
+def plan_check_node(res: StatResources) -> Callable:
+    """T3-112 (PlanPolicy.plan_check): compute -> plan_check -> caveats. The check, the model's own plan once and its
+    check all happen inside this node, so no edge leads back (no loop, no ask-back, no chatbot, no raise):
+
+    - "off": nothing; "shadow": the check is made and recorded (span analyze.plan_check, meta plan_check), the answer
+      is as with "off".
+    - "on": a computed answer that fails gets step_plan_write_llm with the reason as a hint; a placed plan is checked
+      again and, when it passes (or cannot be checked), it is the answer (its query from step_compute). Otherwise the
+      first answer stands, with plan_check.DOUBT said (state.doubts, read by caveats).
+    - "on", reached from compute's "replan" (a rules' plan the calculation refused for its classes or units): the model's
+      plan once; placed and not failing its check, it answers; otherwise the refusal stands (step_route "refused")."""
+    from kosis_chat.compute.node import step_compute  # here: the graph's compute step, as build.py's node table has it
+
+    def plan_check_step(state: StatState, runtime) -> dict:
+        ctx = _ctx(runtime)
+        mode = ctx.policy.plan_check
+        refused = state.step_route == "replan"
+        if mode == "off" and not refused:
+            return {"step_route": "ok"}
+        records: list = []
+        if refused:
+            hints = [*state.hints, plan_check.refusal_hint(state.refusal.reason, state.refusal.message)]
+            first: dict = {"refused": state.refusal.reason}
+        else:
+            reply, first = _checked(state, ctx, res, state.plan, state.built, state.computed,
+                                    called_before(state.records), records)
+            if mode == "shadow" or reply is None or reply.ok:
+                return {"records": records, "meta": {"plan_check": first}, "step_route": "ok"}
+            hints = [*state.hints, plan_check.hint(reply)]
+        policy = ctx.policy
+        json_plan = policy.json_plan in ("fallback", "first")
+        try:
+            written = step_plan_write_llm(
+                PlanWriteIn(question=state.question, rule=state.rule if state.rule is not None else state.plan,
+                            called=True, hints=list(dict.fromkeys(hints)), layout=policy.plan_layout,
+                            today=policy.today, rank_totals=policy.rank_totals == "on", near=json_plan,
+                            guard=json_plan and policy.json_checks == "on"), res, llm=ctx.planner)
+            records.extend(written.calls)
+            placed = written.placed if written.route == "placed" else None
+            again: dict = {"replan": written.route}
+            if placed is not None:
+                reply2, second = _checked(state, ctx, res, placed.query_plan, placed.built, placed.computed, True, records)
+                again |= {"check": second}
+                if reply2 is None or reply2.ok:
+                    done = step_compute(ComputeIn(plan=placed.query_plan, built=placed.built,
+                                                  default_applied=state.verdict.default_applied,
+                                                  computed=placed.computed), res)
+                    if done.route == "ok":
+                        meta = {"type": placed.query_plan.type, "pattern": done.built.pattern,
+                                "plan": done.built.plan.model_dump(mode="json", exclude_none=True),
+                                "route": "check+llm_plan", "plan_check": first | {"again": again}}
+                        return {"records": records, "meta": meta, "plan": placed.query_plan, "built": done.built,
+                                "computed": done.computed, "query": done.query, "alternatives": done.alternatives,
+                                "doubts": list(written.doubts), "refusal": None, "step_route": "ok"}
+                    again["compute"] = done.route
+        except Exception as exc:  # noqa: BLE001  the model's plan or its compute failed: the first answer stands
+            again = {"replan": "error", "error": type(exc).__name__}
+        meta = {"plan_check": first | {"again": again}}
+        if refused:
+            return {"records": records, "meta": meta, "step_route": "refused"}
+        doubts = list(dict.fromkeys([*state.doubts, plan_check.DOUBT]))
+        return {"records": records, "meta": meta | {"route": f"{state.meta.get('route') or 'rules'}+check_kept"},
+                "doubts": doubts, "step_route": "ok"}
+    return plan_check_step
 
 
 def caveats_node(step: Step, res: StatResources) -> Callable:

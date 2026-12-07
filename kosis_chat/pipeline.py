@@ -65,6 +65,54 @@ def _plan_access(owner) -> ModelAccess | None:
                        max_input_tokens=config.max_input_tokens)
 
 
+def _part_policy(policy: PlanPolicy) -> PlanPolicy:
+    """T3-112: the policy a part of per_table / chain is read with: no check and no rewrite of every question (one value
+    read; the whole answer is checked after its formula, _whole_check). "always" reads as "on": a part the rules leave
+    unresolved is still rewritten in the table's names."""
+    rewrite = "on" if policy.table_rewrite == "always" else policy.table_rewrite  # parts: unresolved ones only
+    return policy.model_copy(update={"plan_check": "off", "table_rewrite": rewrite})
+
+
+def _whole_check(policy: PlanPolicy, model: ModelAccess, table: str):
+    """T3-112: the check of a per_table / chain answer (analyze/per_table.py _finish), None with plan_check "off".
+    False only with "on" and a failed verdict; a check that could not be made passes."""
+    if policy.plan_check == "off":
+        return None
+    from kosis_chat.analyze import plan_check
+
+    def check(question: str, parts, facts, formula):
+        plan = ("부분 질문(값 하나씩 읽음):\n" + "\n".join(f"- {p.table}: {p.question}" for p in parts)
+                + f"\n공식(코드가 계산): {formula or '(없음: 읽은 값이 답)'}")
+        try:  # a fault while the check's text is made: no check, it passes
+            reply, call, meta = plan_check.check(question, plan=plan, facts=plan_check.facts_text(facts), table=table,
+                                                 llm=model, today=policy.today, called=True)
+        except Exception as exc:  # noqa: BLE001  recorded, never raised
+            return True, [], {"status": "error", "error": type(exc).__name__}
+        failed = policy.plan_check == "on" and reply is not None and not reply.ok
+        return (False if failed else True), ([call] if call is not None else []), meta
+    return check
+
+
+def _with_doubt(answer: Answer) -> Answer:
+    """T3-112: a per_table / chain answer whose check failed, given after all (the one-plan path did not answer): with
+    plan_check.DOUBT as a caveat and a '참고:' line, as render writes the caveats."""
+    from kosis_chat.analyze.plan_check import DOUBT
+
+    from kosis_ai.schemas import Caveat  # isort: skip
+
+    stat = answer.stat_answer
+    body, sep, source = stat.text.rpartition("\n\n출처: ")
+    text = f"{body if sep else stat.text}\n참고: {DOUBT}" + (f"\n\n출처: {source}" if sep else "")
+    stat = stat.model_copy(update={"caveats": [*stat.caveats, Caveat(kind="default_applied", text=DOUBT)], "text": text})
+    meta = {**answer.decision_metadata, "route": f"{answer.decision_metadata.get('route')}+check_kept"}
+    return replace(answer, stat_answer=stat, text=text, decision_metadata=meta)
+
+
+def _answered(answer: Answer | None) -> bool:
+    stat = getattr(answer, "stat_answer", None)
+    return stat is not None and stat.outcome == "answered"
+
+
 class StatPipeline:
     """Answers questions about one table; same attributes run_eval reads from a Chatbot.
 
@@ -171,10 +219,19 @@ class StatPipeline:
     def _ask_policy(self, question: str, golden_scope: dict | None = None) -> Answer:
         """ask under the policy's reading of places (T3-106): single_mode first, then the graph."""
         if self.policy.single_mode == "chain":
+            self._chain_first = None
             done = self._chain_one(question, time.perf_counter(), golden_scope)
             if done is not None:
                 return done
-            answer = self._ask(question, golden_scope)
+            first = self._chain_first  # T3-112: the chain's answer that failed its check, kept for when the graph does not answer
+            try:
+                answer = self._ask(question, golden_scope)
+            except RuntimeError:
+                if first is None:
+                    raise
+                return _with_doubt(first)
+            if first is not None and not _answered(answer):
+                return _with_doubt(first)
             record = getattr(self, "_chain_record", ([], None))[1]
             if record is not None:  # why the values were not read one by one, kept as a span
                 answer = replace(answer, decision_metadata={**answer.decision_metadata,
@@ -182,15 +239,17 @@ class StatPipeline:
             return answer
         return self._ask(question, golden_scope)
 
-    def _ask(self, question: str, golden_scope: dict | None = None) -> Answer:
-        """One question through the stat graph (ask without single_mode)."""
+    def _ask(self, question: str, golden_scope: dict | None = None, policy: PlanPolicy | None = None) -> Answer:
+        """One question through the stat graph (ask without single_mode). policy (T3-112): a part of a chain is read
+        with _part_policy; None: the pipeline's."""
         llm = self._model_access()
         started = time.perf_counter()
+        policy = policy or self.policy
         context = StatContext(llm=llm, chatbot=lambda: self.fallback, build=build_plan,  # this module's: tests swap it
-                              policy=self.policy, plan_llm=_plan_access(self))
+                              policy=policy, plan_llm=_plan_access(self))
         state = run(self.graph, question, context=context, meta={**self.decision_metadata, "route": "rules"},
                     started=started, golden_scope=golden_scope)
-        if self.table.file_backed or self.policy.fallback == "refuse":
+        if self.table.file_backed or policy.fallback == "refuse":
             failed = [state.meta.get(k) for k in ("plan_status", "plan_retry_status")
                       if state.meta.get(k) in (STATUS_TIMEOUT, STATUS_API_ERROR, STATUS_INPUT_TOO_LONG)]
             if failed and state.meta.get("route") == "llm_plan+failed":
@@ -210,16 +269,22 @@ def _chain_one_of(self: StatPipeline, question: str, started: float, golden_scop
     line = per_table.table_line(index, self.table.meta.tbl_nm)
     allowed = " ".join([*(v for a in index.axes.values() for v in a.labels.values()), *index.periods])
     model = _plan_access(self) or self._model_access()
-    stat, meta = per_table.answer_chain_one(question, line, allowed, lambda q: self._ask(q, golden_scope), model)
+    parts = _part_policy(self.policy)
+    stat, meta = per_table.answer_chain_one(question, line, allowed, lambda q: self._ask(q, golden_scope, parts), model,
+                                            _whole_check(self.policy, model, line))
     calls = meta.pop("calls", [])
     part_spans = meta.pop("part_spans", [])
+    first = meta.pop("first_stat", None)  # T3-112: failed its check, given only when the graph does not answer
     kept = {k: v for k, v in meta.items() if k != "route"}
     record = {"name": "per_table", "start_ms": 0.0, "duration_ms": 0.0, "status": "ok" if stat is not None else "fallback",
               "attributes": {"per_table": json.dumps(kept, ensure_ascii=False, default=str)[:3000]}}
     self._chain_record = (calls, record if stat is None else None)
-    if stat is None:
+    if stat is None and first is None:
         return None
     from kosis_chat.render.text import final_text_multi
+
+    if stat is None:  # T3-112: the answer kept, the graph answers first (StatPipeline._ask_policy)
+        stat, kept = first, kept | {"check_failed": True}
 
     # the sentence with its '출처:' line; one table: the answer's source is that table alone (sources stays empty)
     stat = stat.model_copy(update={"text": final_text_multi(stat.text, stat.sources), "sources": []})
@@ -228,6 +293,9 @@ def _chain_one_of(self: StatPipeline, question: str, started: float, golden_scop
                        list(calls), started, table_meta=self.table.meta, prompt_version=self.prompt_version)
     answer.decision_metadata["spans"] = [*answer.decision_metadata.get("spans", []),
                                          *(s for spans in part_spans for s in spans), record]
+    if first is not None:
+        self._chain_first = answer
+        return None
     return answer
 
 
@@ -299,16 +367,21 @@ class MultiStatPipeline:
         from kosis_chat.graph.multi import run_multi
 
         started = time.perf_counter()
+        first = None
         if self.policy.multi_mode == "per_table":  # T3-99 D3: table by table, the linking formula by code
+            self._per_table_first = None
             done = self._per_table(question, started)
             if done is not None:
                 return done
+            first = self._per_table_first  # T3-112: failed its check, given only when the graph does not answer
         context = StatContext(llm=self._model_access(), policy=self.policy, plan_llm=_plan_access(self))
         state = run_multi(self.graph, question, context=context,
                           meta={**self.decision_metadata, "route": "rules"}, started=started)
         # the model could not be reached (not a reply in the wrong format, which is answered as a refusal)
         failed = [state.meta.get(k) for k in ("plan_status", "plan_retry_status")
                   if state.meta.get(k) in (STATUS_TIMEOUT, STATUS_API_ERROR, STATUS_INPUT_TOO_LONG)]
+        if failed and first is not None:
+            return _with_doubt(first)
         if failed:
             raise RuntimeError(f"the multi-table plan's model call failed: {failed[-1]}")
         answer = answer_of(state, table_meta=self.resources.table.meta, prompt_version=self.prompt_version,
@@ -318,6 +391,8 @@ class MultiStatPipeline:
                       "attributes": {"per_table": json.dumps(self._per_table_meta, ensure_ascii=False, default=str)[:3000]}}
             answer = replace(answer, decision_metadata={**answer.decision_metadata, "per_table": self._per_table_meta,
                                                         "spans": [*answer.decision_metadata.get("spans", []), record]})
+        if first is not None and not _answered(answer):
+            return _with_doubt(first)
         return answer
 
     def _per_table(self, question: str, started: float) -> Answer | None:
@@ -330,7 +405,7 @@ class MultiStatPipeline:
         from kosis_chat.judge.schemas import Verdict
 
         if not hasattr(self, "_parts"):
-            policy = self.policy.model_copy(update={"multi_mode": "plan"})
+            policy = _part_policy(self.policy).model_copy(update={"multi_mode": "plan"})  # T3-112: parts unchecked
             self._parts = [StatPipeline(r.table, client=self.client, settings=self.settings, org_id=r.org_id,
                                         retry_interval=self.retry_interval, llm=self.llm, policy=policy)
                            for r in self.resources.tables]
@@ -341,13 +416,18 @@ class MultiStatPipeline:
             lines.append(f"{r.table.meta.tbl_nm} | 항목: {', '.join(items)} | 분류: {', '.join(dims)}"
                          + (f" | 단위: {', '.join(r.index.units[:4])}" if r.index.units else ""))
         model = _plan_access(self) or self._model_access()
+        from kosis_chat.graph.multi import tables_text
+
         stat, meta = per_table.answer_per_table(question, list(zip(lines, self.resources.tables)),
-                                                lambda q, i: self._parts[i].ask(q), model)
+                                                lambda q, i: self._parts[i].ask(q), model,
+                                                _whole_check(self.policy, model, tables_text(question, self.resources)))
         calls = meta.pop("calls", [])
         part_spans = meta.pop("part_spans", [])
+        first = meta.pop("first_stat", None)  # T3-112: failed its check, given only when the one-plan graph does not answer
         self._per_table_meta = {k: v for k, v in meta.items() if k != "route"}
-        if stat is None:
+        if stat is None and first is None:
             return None
+        stat = stat if stat is not None else first
         stat = with_sources(stat, self.resources)
         answer = to_answer(stat, Verdict(outcome="answered", final=False), {**self.decision_metadata, "route": "per_table",
                                                                            "per_table": self._per_table_meta},
@@ -356,5 +436,8 @@ class MultiStatPipeline:
                   "attributes": {"per_table": json.dumps(self._per_table_meta, ensure_ascii=False, default=str)[:3000]}}
         answer.decision_metadata["spans"] = [*answer.decision_metadata.get("spans", []),
                                              *(s for spans in part_spans for s in spans), record]
+        if first is not None:
+            self._per_table_first = answer
+            return None
         return answer
 

@@ -80,7 +80,7 @@ def test_md_files_are_package_data():
     listed |= {p.name for p in (ROOT / "kosis_chat" / "compose" / "prompts").glob("*.md")}
     # T1-30 added the multi-table plan prompt, T3-86 the pick (no old Python constant to compare them with)
     assert listed == {c[4] for c in CASES} | {"analyze-plan-multi-v1.md", "analyze-plan-multi-v1-examples.md",
-                                              "analyze-pick-v1.md"}
+                                              "analyze-pick-v1.md", "analyze-rewrite-v1.md", "analyze-slots-v1.md"}  # T3-104
 
 
 def test_prompts_load_from_a_clean_interpreter(tmp_path):
