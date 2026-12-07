@@ -26,6 +26,7 @@ from kosis_chat.shared.numbers import (  # noqa: F401
     format_fact,
     format_number,
     is_change,
+    unit_label_on,
 )
 from kosis_chat.shared.patterns import UNIT_PAREN
 from kosis_chat.shared.periods import period_text, span_text  # noqa: F401
@@ -49,6 +50,8 @@ def render_parts(parts: list, result: StatResult) -> str:
 def _without_repeated_unit(before: str, text: str) -> str:
     """T3-110 R5: the model wrote a unit again right after a number code wrote with it ("{f1}명으로", f1 = '47천명'):
     the repeated unit is dropped ('47천명으로', not '47천명명으로'). Only the unit's last word, only at the start."""
+    if not unit_label_on():  # PlanPolicy.unit_label off: as before
+        return text
     word = before.rstrip(")").split()[-1] if before.rstrip(")").split() else ""
     if not re.search(r"\d", word):  # only a number's unit ('47천명'), not a word that ends like one
         return text

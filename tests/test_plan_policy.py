@@ -79,7 +79,7 @@ def test_the_record_holds_every_switch():
         "group_sum": "off", "fill_log": "off", "today": None, "rank_totals": "off",
         "cond_fill": "off", "ask_kind": "off",
         "json_plan": "off", "json_checks": "on", "plan_shape": "off", "conf_gate": "off", "multi_names": "off", "multi_mode": "plan", "single_mode": "plan", "ask_shape": "off",
-        "region_short": "off", "period_cap": "off", "rank_n": "off"}
+        "region_short": "off", "period_cap": "off", "rank_n": "off", "unit_label": "off"}
     assert set(PlanPolicy.model_fields) == set(PlanPolicy().record())
 
 
