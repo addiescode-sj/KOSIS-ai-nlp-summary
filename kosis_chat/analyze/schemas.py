@@ -221,7 +221,6 @@ class PlanWriteIn(BoundaryModel):
     near: bool = False
     blank: bool = False
     guard: bool = False
-    shape: bool = False  # T3-95 (PlanPolicy.plan_shape): the shape checks of analyze/plan_shape.py on every plan
 
 
 class PlanWriteOut(BoundaryModel):
@@ -263,6 +262,7 @@ class PlanMultiIn(BoundaryModel):
     called: bool = False
     layout: str = "v1"  # the prompt's order (PlanPolicy.plan_layout)
     names: bool = False  # T3-99 D1 (PlanPolicy.multi_names "on"): per table the names nearest to the question + candidates
+    hints: SkipValidation[list[str]] = Field(default_factory=list)  # T3-112: a failed check's reason, for the one replan
 
 
 class PlanMultiOut(BoundaryModel):

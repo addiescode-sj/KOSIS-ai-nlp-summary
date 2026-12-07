@@ -130,12 +130,6 @@ class PlanPolicy(BaseModel):
       "first" plan is made beside it and what came of it is kept on the "analyze.rules" span (its call is no record: not
       in the call count, the spans or the waits; the question's wall time holds it).
     json_checks: "off": json_plan without the checks of plan_guard (to measure the menu alone).
-    plan_shape (T3-95): "on": the shape of the answer a plan gives is checked against the question by code
-      (analyze/plan_shape.py: the category a ranking is over, a comparison read as a ranking, a difference or a share
-      asked and not computed, a condition left out of a ranking). The model's own plan that fails says the problems back
-      once; a second plan that still fails answers with a doubt (a caveat) and the codes on its span. The rules' plan
-      that fails goes to the model's own plan with confidence "model" / "model_wide" (as a suspect plan does); with
-      "off" / "note" it answers as before. No check refuses anything.
     conf_gate (T3-100 G0): "on": two more doubts on a rules' plan (analyze/conf_gate.py): a question word only labels
       hold that the plan's cells do not carry ("미혼" of 내국인_미혼 left at the total), and a rate asked of one group of
       ages read as several targets ("30대 … 비율" as 30~34세 over 35~39세). Each makes the plan suspect: with confidence
@@ -155,6 +149,14 @@ class PlanPolicy(BaseModel):
       비율/비중" of a count is X's share of its category, and "A와 B 중 어디가 더 ~" of two named targets is their
       comparison (the difference), not a ranking. T3-110: also "<category>별" of a category the question names none of
       ("시도별 출생아 수") lists every name under the category's total, not the total alone. "off": as before.
+    table_rewrite (T3-104): "on": a one-table question the rules leave unresolved is rewritten once in the table's own
+      names with its calculation steps spelled out (analyze/table_rewrite.py, one model call), and its rules' plan is used
+      when code finds the rewrite sound and the rules place it without doubt; else the route of before. "slot" (1A):
+      the model only picks, for every word the rules could not read, names or periods of the table from a numbered list
+      and code writes them in (analyze/table_slots.py). "both": slot first, then on when the rules still cannot place it.
+      "always" (T3-112): every one-table question is rewritten ("on") before the rules read it; the rewrite's plan is
+      used when the rules place it without doubt and it keeps what the rules read of the question (table_rewrite.lost),
+      else the question as asked goes the route of before. "off": as before.
     region_short (T3-106): "on": a place below the top level of a regional category is also read by its name without
       시/군/구 ("춘천" for '춘천시', judge/question.py match_labels, the table's own names only), and a place name several
       codes share takes the one under a region the question names, then the ones with values in the asked periods (the
@@ -169,7 +171,14 @@ class PlanPolicy(BaseModel):
     unit_label (T3-110 R5): "on": a unit follows its number as shared/numbers.display_unit writes it (a two-item unit
       string such as "명 가임여자 1명당 명" gives the item's own unit; a unit "per" something or of several words goes
       in parentheses, "4.5(천명당)"), and a unit the model wrote again right after a number is dropped ("47천명명"
-      -> "47천명", render/text.py). Sentences, templates and charts alike. "off": as before (units glued as they are)."""
+      -> "47천명", render/text.py). Sentences, templates and charts alike. "off": as before (units glued as they are).
+    plan_check (T3-112): "on": every computed answer (the rules', the fill's or the model's plan; one table, several
+      tables, and the whole answer of per_table / chain) is checked by one model call (analyze/plan_check.py: the
+      question, the rewrite, the plan, the facts read and computed, the table's names) before it is written; one that
+      fails gets the model's own plan once with the reason as a hint, which is checked too. When that is not placed or
+      fails as well, the first answer is given with a fixed caveat. A rules' plan the calculation refuses for its classes
+      or units (not for a missing value) gets the model's plan once too. A failed check call passes. "shadow": the check
+      runs and is recorded on its span; the answer is as with "off". "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -185,16 +194,17 @@ class PlanPolicy(BaseModel):
     ask_kind: Literal["off", "label", "full"] = "off"
     json_plan: Literal["off", "shadow", "fallback", "first"] = "off"
     json_checks: Literal["on", "off"] = "on"
-    plan_shape: Literal["off", "on"] = "off"
     conf_gate: Literal["off", "on"] = "off"
     multi_names: Literal["off", "on"] = "off"
     multi_mode: Literal["plan", "per_table"] = "plan"
     single_mode: Literal["plan", "chain"] = "plan"
     ask_shape: Literal["off", "on"] = "off"
+    table_rewrite: Literal["off", "on", "slot", "both", "always"] = "off"
     region_short: Literal["off", "on"] = "off"
     period_cap: Literal["off", "on"] = "off"
     rank_n: Literal["off", "on"] = "off"
     unit_label: Literal["off", "on"] = "off"
+    plan_check: Literal["off", "shadow", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -206,11 +216,11 @@ class PlanPolicy(BaseModel):
                 "today": None if self.today is None else self.today.isoformat(), "rank_totals": self.rank_totals,
                 "cond_fill": self.cond_fill, "ask_kind": self.ask_kind,
                 "json_plan": self.json_plan, "json_checks": self.json_checks,
-                "plan_shape": self.plan_shape, "conf_gate": self.conf_gate, "multi_names": self.multi_names,
+                "conf_gate": self.conf_gate, "multi_names": self.multi_names,
                 "multi_mode": self.multi_mode, "single_mode": self.single_mode,
-                "ask_shape": self.ask_shape, "region_short": self.region_short,
+                "ask_shape": self.ask_shape, "table_rewrite": self.table_rewrite, "region_short": self.region_short,
                 "period_cap": self.period_cap, "rank_n": self.rank_n,
-                "unit_label": self.unit_label}
+                "unit_label": self.unit_label, "plan_check": self.plan_check}
 
 
 @dataclass(frozen=True)

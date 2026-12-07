@@ -177,15 +177,26 @@ def asked_places(question: str, plan: PlanV3) -> PlanV3:
     return plan.model_copy(update={"steps": steps})
 
 
+# T3-112 (12/7 audit): what a check of an earlier answer said (analyze/plan_check.py hint / refusal_hint) is its own
+# block, so the model does not read it as a word to find a code for
+REVIEW_HEAD = "[앞 답 검사 결과] (앞서 세운 계획·계산에 대한 말입니다. 이를 고려해 질문이 묻는 칸과 계산으로 계획을 새로 세웁니다)"
+REVIEW_MARKS = ("[검사]", "[계산 거절]")
+
+
 def hints_block(hints: list[str] | None) -> str:
-    return f"\n\n{HINTS_HEAD}\n" + "\n".join(f"- {h}" for h in hints) if hints else ""
+    """The conditions the rules could not read under HINTS_HEAD, then what a check said under REVIEW_HEAD."""
+    words = [h for h in hints or [] if not h.startswith(REVIEW_MARKS)]
+    review = [h for h in hints or [] if h.startswith(REVIEW_MARKS)]
+    out = f"\n\n{HINTS_HEAD}\n" + "\n".join(f"- {h}" for h in words) if words else ""
+    return out + (f"\n\n{REVIEW_HEAD}\n" + "\n".join(f"- {h}" for h in review) if review else "")
 
 
 def user_prompt(question: str, index: TableIndex, rule: Plan, hints: list[str] | None = None,
                 layout: str = "v1", today: date | None = None, near: bool = False, blank: bool = False) -> str:
     """near (T3-91): menu_near. blank: nothing of the rules is shown (PlanPolicy.json_plan "first")."""
-    if blank:
-        rule, hints = Plan(question=question, type=None, codes={}, periods=[]), None
+    if blank:  # what a check said of an earlier answer is not the rules': it is kept (T3-112)
+        rule = Plan(question=question, type=None, codes={}, periods=[])
+        hints = [h for h in hints or [] if h.startswith(REVIEW_MARKS)] or None
     rank = rank_n_hint(question)  # T3-109 S2b: off adds nothing (the prompt as before)
     found = {n: [index.axes[n].labels[c].strip() for c in cs if c in index.axes[n].labels]
              for n, cs in rule.codes.items() if n in index.axes}
@@ -432,7 +443,7 @@ def query_plan(question: str, plan: PlanV3, computed: Computed, table: TableInpu
 
 def place(question: str, plan: PlanV3, table: TableInput, index: TableIndex,
           lookup: EventLookup | None = None, checks: bool = False, strict: bool = False, rank_totals: bool = False,
-          ranked: str | None = None, shape: bool = False) -> Placed:
+          ranked: str | None = None) -> Placed:
     """Run the model's plan; what went wrong comes back as problems in words the model can act on.
 
     rank_totals (T3-84): the totals are taken out of what the plan ranks (_rank_without_totals), and a plan whose
@@ -467,8 +478,4 @@ def place(question: str, plan: PlanV3, table: TableInput, index: TableIndex,
         axes = [n for n in index.axes if n != ITEM_AXIS]
         soft = plan_checks(question, written, axes, [f.unit for f in computed.result.facts if f.source_ref], strict=strict)
     read = query_plan(question, plan, computed, table, index)
-    if shape:  # T3-95 (PlanPolicy.plan_shape): the checks of analyze/plan_shape.py are soft problems too ("[C1]" ...)
-        from kosis_chat.analyze import plan_shape  # here: plan_shape reads confidence and rules, which this module's peers read
-
-        soft = [*soft, *plan_shape.shape_problems(question, index, read, computed.result.facts)]
     return Placed(plan, read, built, computed, problems=soft)

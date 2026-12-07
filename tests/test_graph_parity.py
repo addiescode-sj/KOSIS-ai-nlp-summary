@@ -376,7 +376,7 @@ def test_compose_loop_cap_holds_against_a_verify_that_always_retries(household_p
 
 
 def test_recursion_limit_is_explicit_and_above_the_longest_path():
-    assert build.LONGEST_PATH == 9 + 2 * COMPOSE_MAX_ATTEMPTS and RECURSION_LIMIT > build.LONGEST_PATH
+    assert build.LONGEST_PATH == 10 + 2 * COMPOSE_MAX_ATTEMPTS and RECURSION_LIMIT > build.LONGEST_PATH
 
 
 # ---------------------------------------------------------------- node_overrides (E4)

@@ -28,9 +28,11 @@ EXAMPLES = prompts.load(prompts.PLAN_MULTI_EXAMPLES)
 RETRY = prompts.load(prompts.PLAN_RETRY)
 
 
-def user_prompt(question: str, res: MultiResources, layout: str = "v1", names: bool = False) -> str:
+def user_prompt(question: str, res: MultiResources, layout: str = "v1", names: bool = False,
+                hints: list[str] | None = None) -> str:
     """The question, then every table under its label: name, units, categories (codes) and periods. names (T3-99 D1):
-    a long category lists the names nearest to the question too (write.menu_near) instead of its top level only."""
+    a long category lists the names nearest to the question too (write.menu_near) instead of its top level only.
+    hints (T3-112): what a failed check said of the answer before, after the question (write.hints_block)."""
     blocks = []
     for label, r in zip(res.labels, res.tables):
         rule = rule_plan(question, r.index)  # what the rules matched shows up in a long menu
@@ -44,8 +46,8 @@ def user_prompt(question: str, res: MultiResources, layout: str = "v1", names: b
         )
     if layout in ("v2", "v3", "v4"):  # the examples first, the question last (analyze/write.py EXAMPLES_HEAD)
         return (f"{write.EXAMPLES_HEAD}\n{EXAMPLES}\n\n" + "\n\n".join(blocks)
-                + f"\n\n[질문]\n{question}\n\n{write.QUESTION_TAIL}")
-    return f"[질문]\n{question}\n\n" + "\n\n".join(blocks) + f"\n\n{EXAMPLES}"
+                + f"\n\n[질문]\n{question}{write.hints_block(hints)}\n\n{write.QUESTION_TAIL}")
+    return f"[질문]\n{question}{write.hints_block(hints)}\n\n" + "\n\n".join(blocks) + f"\n\n{EXAMPLES}"
 
 
 def retry_prompt(user: str, problems: list[str]) -> str:

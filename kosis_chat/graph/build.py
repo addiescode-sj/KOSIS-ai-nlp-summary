@@ -10,7 +10,11 @@
              T3-86 (PlanPolicy.cond_fill, off by default): plan_rules also pairs the words the rules could not read with
                             names of the table (at most one model call inside the node); the same routes lead on
              T3-87 (PlanPolicy.ask_kind "full", off by default): plan_fill_llm -(suspect)-> plan_write_llm -(rules)-> compute
-             compute -(ok)-> caveats  -(refused)-> answer_final -> END
+             compute -(ok)-> plan_check -(ok)-> caveats  -(refused)-> answer_final -> END
+             T3-112 (PlanPolicy.plan_check, off by default): plan_check checks the computed answer by one model call and,
+                            when it fails, makes the model's own plan once inside the node (graph/adapters.py
+                            plan_check_node); compute -(replan: a rules' plan refused for its classes or units)-> plan_check
+                            -(ok)-> caveats -(refused)-> answer_final. With "off" plan_check only passes on.
              caveats -> compose_llm -(verify)-> verify -(ok)-> compose_done
                                                        -(retry)-> compose_llm   (the one loop, D3: COMPOSE_MAX_ATTEMPTS)
                                                        -(template)-> template
@@ -18,7 +22,7 @@
              caveats -> chart                     (beside the compose path)
              [compose_done, chart] -> render -> END   (render waits for both)
 
-Seven conditional edges (judge, plan_rules, plan_fill_llm, plan_write_llm, compute, compose_llm, verify). The model's
+Eight conditional edges (judge, plan_rules, plan_fill_llm, plan_write_llm, compute, plan_check, compose_llm, verify). The model's
 own plan (plan_write_llm) is computed by code inside that step (D12 a: analyze's place() calls compute); its compute
 node only adds the query (step_compute with `computed` set skips the calculation), as StatPipeline.ask did.
 
@@ -69,10 +73,10 @@ _ADAPTERS = {
     "verify": adapters.verify_node, "template": adapters.template_node, "chart": adapters.chart_node,
     "render": adapters.render_node, "answer_final": adapters.answer_final_node,
 }
-# The longest path is 9 + 2 * COMPOSE_MAX_ATTEMPTS supersteps (judge plan_rules plan_fill_llm plan_write_llm compute
-# caveats, compose_llm + verify per attempt, template, compose_done, render). The limit is twice that: never reached
+# The longest path is 10 + 2 * COMPOSE_MAX_ATTEMPTS supersteps (judge plan_rules plan_fill_llm plan_write_llm compute
+# plan_check caveats, compose_llm + verify per attempt, template, compose_done, render; T3-112 added plan_check). The limit is twice that: never reached
 # by the graph as built (the verify edge caps the loop); a node_overrides loop that never ends stops here.
-LONGEST_PATH = 9 + 2 * COMPOSE_MAX_ATTEMPTS
+LONGEST_PATH = 10 + 2 * COMPOSE_MAX_ATTEMPTS
 RECURSION_LIMIT = 2 * LONGEST_PATH
 
 
@@ -94,6 +98,7 @@ def build_graph(resources: StatResources, node_overrides: Mapping[str, Callable[
     for name, make in _ADAPTERS.items():
         g.add_node(name, make(steps[name], resources))
     g.add_node("compose_done", adapters.compose_done_node(resources))
+    g.add_node("plan_check", adapters.plan_check_node(resources))  # T3-112
 
     g.add_edge(START, "judge")
     g.add_conditional_edges("judge", _route, {"final": "answer_final", "plan": "plan_rules"})
@@ -108,7 +113,8 @@ def build_graph(resources: StatResources, node_overrides: Mapping[str, Callable[
                              "refused": "answer_final",  # refused: a failed plan on a file-backed table or policy "refuse"
                              "rules": "compute"})  # rules: the model's plan failed for a suspect plan, the rules' answers
     g.add_edge("fallback_chatbot", END)
-    g.add_conditional_edges("compute", _route, {"ok": "caveats", "refused": "answer_final"})
+    g.add_conditional_edges("compute", _route, {"ok": "plan_check", "refused": "answer_final", "replan": "plan_check"})
+    g.add_conditional_edges("plan_check", _route, {"ok": "caveats", "refused": "answer_final"})  # T3-112
     g.add_edge("caveats", "compose_llm")
     g.add_edge("caveats", "chart")  # the chart branch, beside the compose path
     g.add_conditional_edges("compose_llm", _route, {"verify": "verify", "template": "template"})

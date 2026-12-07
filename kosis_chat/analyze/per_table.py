@@ -281,7 +281,7 @@ def facts_menu(answers: list[StatAnswer], labels: str | list[str] = "ABC") -> st
 
 
 def answer_per_table(question: str, tables: list[tuple[str, Any]], ask_part: Callable[[str, int], Any],
-                     model) -> tuple[StatAnswer | None, dict]:
+                     model, check: Callable | None = None) -> tuple[StatAnswer | None, dict]:
     """The question over the tables answered table by table (module docstring). tables: (label line, resources) per
     table; ask_part(sub_question, i) -> the one-table pipeline's Answer; model.ask: ModelAccess.ask. Returns (the
     answer or None when the one-plan path should answer, what happened, for the decision metadata and spans)."""
@@ -307,12 +307,16 @@ def answer_per_table(question: str, tables: list[tuple[str, Any]], ask_part: Cal
         return None, meta | {"per_table": "parts_rejected", "parts_raw": result.value.model_dump(), "calls": calls}
     meta["parts"] = [p.model_dump() for p in parts]
     return _finish(question, labels, parts, lambda part: ask_part(part.question, labels.index(part.table)), model, meta,
-                   calls)
+                   calls, check)
 
 
 def _finish(question: str, labels: list[str], parts: list[PartQ], ask: Callable[[PartQ], Any], model, meta: dict,
-            calls: list) -> tuple[StatAnswer | None, dict]:
-    """Every part through the one-table path, the formula over their facts (code computes it), the answer."""
+            calls: list, check: Callable | None = None) -> tuple[StatAnswer | None, dict]:
+    """Every part through the one-table path, the formula over their facts (code computes it), the answer.
+
+    check (T3-112, PlanPolicy.plan_check): check(question, parts, facts, formula) -> (False when the answer fails and is
+    not to be given, the calls, what happened). A failing answer is not given (None, the one-plan path answers) and is
+    kept in meta "first_stat", for the caller to give with a caveat when that path does not answer."""
     answers = []
     for part in parts:
         got = ask(part)
@@ -370,6 +374,12 @@ def _finish(question: str, labels: list[str], parts: list[PartQ], ask: Callable[
     result_out = base.result.model_copy(update={"facts": [*facts, *derived]})
     stat = base.model_copy(update={"result": result_out, "text": sentence, "sources": sources,
                                    "source": sources[0] if sources else base.source})
+    if check is not None:
+        ok, checked_calls, verdict = check(question, parts, [*facts, *derived], reply.formula)
+        calls.extend(checked_calls)
+        meta["plan_check"] = verdict
+        if ok is False:
+            return None, meta | {"per_table": "check_failed", "first_stat": stat, "calls": calls}
     return stat, meta | {"calls": calls}
 
 
@@ -418,7 +428,7 @@ def table_line(index, name: str, shown: int = 40) -> str:
 
 
 def answer_chain_one(question: str, line: str, allowed: str, ask_part: Callable[[str], Any],
-                     model) -> tuple[StatAnswer | None, dict]:
+                     model, check: Callable | None = None) -> tuple[StatAnswer | None, dict]:
     """A one-table question answered value by value (PlanPolicy.single_mode "chain"): parts (one model call), each part
     through the one-table path (ask_part), the formula over their facts computed by code (as answer_per_table).
     (None, what happened) when the question is one value or a step fails: the one-table path then answers as before."""
@@ -434,7 +444,7 @@ def answer_chain_one(question: str, line: str, allowed: str, ask_part: Callable[
         return None, meta | {"per_table": "one_value_or_rejected", "parts_raw": result.value.model_dump(), "calls": calls}
     meta["parts"] = [p.model_dump() for p in parts]
     labels = [p.table for p in parts]
-    stat, meta = _finish(question, labels, parts, lambda part: ask_part(part.question), model, meta, calls)
+    stat, meta = _finish(question, labels, parts, lambda part: ask_part(part.question), model, meta, calls, check)
     return stat, meta
 
 

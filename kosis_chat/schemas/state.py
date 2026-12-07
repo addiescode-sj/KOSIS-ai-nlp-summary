@@ -123,6 +123,7 @@ class StatState(BaseModel):
     chart_out: Any = None  # kosis_ai.schemas.ChartSpec (written by the chart branch, node "chart")
     stat: Any = None  # kosis_ai.schemas.StatAnswer (render / answer_final)
     fallback: Any = None  # chatbot.Answer of the fallback chatbot
+    rewrite: str | None = None  # T3-112: the question rewritten in the table's names (T3-104), shown to plan_check
 
 
 __all__ = ["LLMCall", "Record", "StatState", "StepSpan", "append", "called_before", "merge"]
