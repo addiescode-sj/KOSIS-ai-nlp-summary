@@ -29,7 +29,7 @@ from kosis_chat.config import Settings, load_settings, settings_from_llm
 from kosis_chat.graph.build import StatContext, build_graph, run
 from kosis_chat.graph.legacy import FALLBACK_PROMPT, Chatbot, add_usage, answer_of  # noqa: F401  add_usage: old name
 from kosis_chat.graph.spans import llm_attributes
-from kosis_chat.judge.question import region_short
+from kosis_chat.judge.question import region_short, year_wide  # T3-120 R3
 from kosis_chat.shared.rank_n import rank_n
 from kosis_chat.shared.numbers import unit_label  # T3-110 R5
 from kosis_chat.shared.periods import period_cap  # T3-107
@@ -39,6 +39,8 @@ from kosis_chat.llm.model import STATUS_API_ERROR, STATUS_INPUT_TOO_LONG, STATUS
 from kosis_chat.llm.providers import build_client
 from kosis_chat.prepare.schemas import TableInput
 from kosis_chat.render.node import causal_note
+from kosis_chat.judge.subtotal import subtotal_fix  # T3-120 R8
+from kosis_chat.render.text import proj_note  # T3-120 P2
 from kosis_chat.schemas.answer import Answer
 from kosis_chat.schemas.resources import LLMConfig, MultiResources, PlanPolicy, StatResources, load_resources
 
@@ -112,6 +114,13 @@ def _with_doubt(answer: Answer) -> Answer:
 def _answered(answer: Answer | None) -> bool:
     stat = getattr(answer, "stat_answer", None)
     return stat is not None and stat.outcome == "answered"
+
+
+def _check_refused(answer: Answer | None) -> bool:
+    """T3-120 (PlanPolicy.check_fail "on"): the graph refused a failed check by its kind. That refusal stands: the
+    per_table / chain answer that failed its own check is not given in its place with plan_check.DOUBT."""
+    meta = getattr(answer, "decision_metadata", None) or {}
+    return "+check_refused" in str(meta.get("route") or "")
 
 
 class StatPipeline:
@@ -210,7 +219,10 @@ class StatPipeline:
         the period left open is not after today when it is on."""
         with (region_short(self.policy.region_short == "on"), period_cap(self._cap_date(), question),
               rank_n(self.policy.rank_n == "on"),  # T3-109 S2b
-              unit_label(self.policy.unit_label == "on")):  # T3-110 R5
+              unit_label(self.policy.unit_label == "on"),  # T3-110 R5
+              year_wide(self.policy.year_wide == "on"),  # T3-120 R3, P2
+              proj_note(self.policy.proj_note == "on", (self.policy.today or date.today()).year),
+              subtotal_fix(self.policy.subtotal_fix == "on")):  # T3-120 R8
             return self._ask_policy(question, golden_scope)
 
     def _cap_date(self) -> date | None:
@@ -231,7 +243,7 @@ class StatPipeline:
                 if first is None:
                     raise
                 return _with_doubt(first)
-            if first is not None and not _answered(answer):
+            if first is not None and not _answered(answer) and not _check_refused(answer):
                 return _with_doubt(first)
             record = getattr(self, "_chain_record", ([], None))[1]
             if record is not None:  # why the values were not read one by one, kept as a span
@@ -361,7 +373,10 @@ class MultiStatPipeline:
         cap = (self.policy.today or date.today()) if self.policy.period_cap == "on" else None
         with (region_short(self.policy.region_short == "on"), period_cap(cap, question),
               rank_n(self.policy.rank_n == "on"),  # T3-109 S2b
-              unit_label(self.policy.unit_label == "on")):  # T3-110 R5
+              unit_label(self.policy.unit_label == "on"),  # T3-110 R5
+              year_wide(self.policy.year_wide == "on"),  # T3-120 R3, P2
+              proj_note(self.policy.proj_note == "on", (self.policy.today or date.today()).year),
+              subtotal_fix(self.policy.subtotal_fix == "on")):  # T3-120 R8
             return self._ask_multi(question)
 
     def _ask_multi(self, question: str) -> Answer:
@@ -392,7 +407,7 @@ class MultiStatPipeline:
                       "attributes": {"per_table": json.dumps(self._per_table_meta, ensure_ascii=False, default=str)[:3000]}}
             answer = replace(answer, decision_metadata={**answer.decision_metadata, "per_table": self._per_table_meta,
                                                         "spans": [*answer.decision_metadata.get("spans", []), record]})
-        if first is not None and not _answered(answer):
+        if first is not None and not _answered(answer) and not _check_refused(answer):
             return _with_doubt(first)
         return answer
 

@@ -75,6 +75,47 @@ class CheckReply(BaseModel):
     reason: str = ""
 
 
+# T3-120 R2/R7 (PlanPolicy.check_asked): what the question asks, written by the checker before its verdict. A closed set
+# of operations: code compares them with the blocks that make the answer (analyze/asked_match.py); no number is written.
+Op = Literal["lookup", "sum", "avg", "diff", "change_rate", "ratio", "share", "rank", "find_first", "find_last", "trend"]
+Shape = Literal["value", "period", "category", "list", "percent", "multiple"]
+
+
+class Asked(BaseModel):
+    ops: list[Op] = []
+    answer: Shape | None = None
+    n: int | None = None  # how many places a ranking asks for
+    whole: str | None = None  # the whole of a share, as the question names it
+    needs: list[str] = []  # the amounts the answer needs, as the question names them
+    metrics: list[str] = []  # the measures the question asks, as it names them (12/8)
+
+
+class CheckReplyAsked(BaseModel):
+    """CheckReply with what was asked first (a class of its own: the schema is part of the prompt, so the checker's
+    prompt with check_asked "off" stays as it was)."""
+    asked: Asked = Asked()
+    ok: bool = True
+    kind: Kind | None = None
+    reason: str = ""
+
+    def verdict(self) -> CheckReply:
+        return CheckReply(ok=self.ok, kind=self.kind, reason=self.reason)
+
+
+ASKED_PROMPT = SYSTEM_PROMPT.replace(
+    "출력: 설명 없이 JSON 객체 하나 {\"ok\": true 또는 false, \"kind\": \"위 종류 하나 또는 null\", \"reason\": \"한 문장\"}",
+    """먼저 asked에 질문이 묻는 것을 적고, 그다음 판정합니다.
+- ops: 질문이 묻는 계산(여럿이면 모두). lookup(값 하나 읽기), sum(여러 값의 합), avg(평균), diff(차이), change_rate(증감률),
+  ratio(두 값의 배수), share(전체에 대한 비율·비중·퍼센트), rank(순위·상위·가장), find_first(조건을 처음 만족한 시점·대상),
+  find_last(조건을 마지막으로 만족한 시점·대상), trend(여러 시점의 흐름)
+- answer: 답의 모양. value(값), period(시점), category(대상 이름), list(여러 값), percent(퍼센트), multiple(배수)
+- n: 순위가 몇 곳을 묻는지(없으면 null). whole: 비율의 전체(분모)를 질문의 말로(없으면 null). needs: 답에 필요한 양을 질문의 말로.
+- metrics: 질문이 묻는 지표(값의 이름)를 질문의 말로. 지표가 여럿이면 모두.
+- 숫자 값은 쓰지 않습니다.
+
+출력: 설명 없이 JSON 객체 하나 {"asked": {"ops": [...], "answer": "...", "n": null, "whole": null, "needs": [...], "metrics": [...]}, "ok": true 또는 false, "kind": "위 종류 하나 또는 null", "reason": "한 문장"}""")
+
+
 def facts_text(facts, main: list[str] | None = None) -> str:
     """One line per fact: id, labels, period, value and unit, and how it was computed. main (Computed.main): the facts
     the answer gives are listed first and marked (답), the others (참고), so a cut list keeps the answer's facts and a
@@ -117,21 +158,27 @@ def user_prompt(question: str, *, plan: str, facts: str, table: str, rewrite: st
 
 
 def check(question: str, *, plan: str, facts: str, table: str, llm: ModelAccess, rewrite: str | None = None,
-          today: date | None = None, called: bool = False,
-          span: str = SPAN) -> tuple[CheckReply | None, LLMCall | None, dict]:
-    """(the verdict or None when no check could be made, the call or None, what happened). None passes."""
+          today: date | None = None, called: bool = False, span: str = SPAN,
+          asked: bool = False) -> tuple[CheckReply | None, LLMCall | None, dict]:
+    """(the verdict or None when no check could be made, the call or None, what happened). None passes.
+    asked (T3-120, PlanPolicy.check_asked not "off"): the checker writes what the question asks first (ASKED_PROMPT,
+    CheckReplyAsked); it is in meta["asked"] and on the span (check.asked), the verdict is returned as a CheckReply."""
     user = user_prompt(question, plan=plan, facts=facts, table=table, rewrite=rewrite, today=today)
+    system, schema = (ASKED_PROMPT, CheckReplyAsked) if asked else (SYSTEM_PROMPT, CheckReply)
     try:
-        result, call = llm.ask(span, SYSTEM_PROMPT, user, CheckReply, called=called, max_tokens=MAX_TOKENS)
+        result, call = llm.ask(span, system, user, schema, called=called, max_tokens=MAX_TOKENS)
     except LLMKeyMissing:
         return None, None, {"status": "no_key"}
     except Exception as exc:  # noqa: BLE001  recorded, never raised
         return None, None, {"status": "error", "error": type(exc).__name__}
     if result.status != STATUS_OK:
         return None, call, {"status": result.status}
-    reply = result.value
+    reply = result.value.verdict() if asked else result.value
     meta = {"status": "ok", "ok": reply.ok, "kind": reply.kind, "reason": reply.reason[:300]}
     attributes = {"check.ok": str(reply.ok).lower(), "check.kind": reply.kind or "", "check.reason": reply.reason[:300]}
+    if asked:
+        meta["asked"] = result.value.asked.model_dump()
+        attributes["check.asked"] = json.dumps(meta["asked"], ensure_ascii=False)[:600]
     return reply, call.model_copy(update={"attributes": {**call.attributes, **attributes}}), meta
 
 
@@ -140,10 +187,15 @@ def hint(reply: CheckReply) -> str:
     return f"[검사] 앞서 계산한 답이 질문과 맞지 않았습니다({reply.kind or 'other'}): {reply.reason} 질문이 묻는 칸과 계산으로 계획을 다시 세웁니다."
 
 
+def match_hint(missing: list[str]) -> str:
+    """T3-120: what code found missing when it compared what was asked with the plan (asked_match), for the replan."""
+    return f"[대조] 질문이 묻는 계산 중 계획에 없는 것: {', '.join(missing)}. 그 계산을 하는 블록을 넣고 show에 넣습니다."
+
+
 def refusal_hint(reason: str, message: str | None) -> str:
     """What the model is told when the rules' plan was refused by the calculation (T3-112)."""
     return f"[계산 거절] 규칙이 세운 계획을 계산이 거절했습니다({reason}): {message or ''} 표의 분류·단위에 맞게 계획을 세웁니다."
 
 
-__all__ = ["DOUBT", "MAX_TOKENS", "SPAN", "SYSTEM_PROMPT", "CheckReply", "check", "facts_text", "hint", "plan_text",
-           "refusal_hint", "user_prompt"]
+__all__ = ["ASKED_PROMPT", "DOUBT", "MAX_TOKENS", "SPAN", "SYSTEM_PROMPT", "Asked", "CheckReply", "CheckReplyAsked",
+           "check", "facts_text", "hint", "match_hint", "plan_text", "refusal_hint", "user_prompt"]

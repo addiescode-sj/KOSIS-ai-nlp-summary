@@ -11,6 +11,9 @@ T1-28 S3a: moved here from answer/render.py (a re-export shim now).
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import date
 
 from kosis_chat.shared import defaults
 from kosis_chat.shared.labels import _HOUSEHOLD, fact_label, item_label  # noqa: F401
@@ -72,8 +75,66 @@ def _span(first_last: str) -> str:
     return span_text(first, last or first)
 
 
+# T3-120 P2 (PlanPolicy.proj_note), set for one question by the pipeline: a scenario chosen for the question is only on a
+# projection table, so its open period is a projected value, not "the latest period" of what was counted
+_PROJ_NOTE: ContextVar[int | None] = ContextVar("kosis_proj_note", default=None)  # this year when on
+_SCENARIO_KEY = re.compile(r"가정|시나리오|추계")  # as judge/question.py SCENARIO_AXIS (not imported: render stays below judge)
+
+
+@contextmanager
+def proj_note(on: bool, year: int | None = None):
+    """T3-120 P2: say a projection's open period as a projected value while the block runs (on), or as before (off).
+    year: this year (PlanPolicy.today, else today): only a latest period after it is a projection."""
+    token = _PROJ_NOTE.set((year or date.today().year) if on else None)
+    try:
+        yield
+    finally:
+        _PROJ_NOTE.reset(token)
+
+
+def _projection(applied: dict[str, str]) -> tuple[str, str, str] | None:
+    """T3-120 P2: (scenario category, what to call the value "중위 추계", the period) of a projection whose scenario and
+    latest period were both chosen and whose period is after this year; None otherwise (or with proj_note off)."""
+    year = _PROJ_NOTE.get()
+    if year is None or not applied:
+        return None
+    scenario = next(((k, v) for k, v in applied.items() if k != defaults.PERIOD_KEY and _SCENARIO_KEY.search(k)), None)
+    parsed = defaults.parse_period(applied.get(defaults.PERIOD_KEY, ""))
+    if scenario is None or parsed is None or parsed[0] != "latest" or not parsed[1][0][:4].isdigit():
+        return None
+    if int(parsed[1][0][:4]) <= year:  # a period not after this year is what was counted, said as before
+        return None
+    said = scenario[1] if "추계" in scenario[1] else f"{scenario[1]} 추계"  # "중위 추계" is not said twice
+    return scenario[0], said, parsed[1][0]
+
+
+def _projection_sentence(applied: dict[str, str]) -> str | None:
+    """T3-120 P2: the one sentence of a projection whose scenario and latest period were both chosen; None otherwise."""
+    found = _projection(applied)
+    if found is None:
+        return None
+    key, said, period = found
+    rest = {k: v for k, v in applied.items() if k not in (defaults.PERIOD_KEY, key)}
+    head = (f"질문에 시점과 {defaults.DEFAULT_KEYS.get(key, key)}이(가) 없어 "
+            f"{period_text(period)} {said}값으로 답합니다.")
+    return " ".join(s for s in (head, default_sentence(rest) if rest else "") if s)
+
+
+def projection_caution(applied: dict[str, str]) -> str | None:
+    """T3-120 P2: the line the answer model gets under [주의] for the same projection, so its sentence says the value as
+    the code's sentence does ("2072년 중위 추계값"), not as the latest counted value. None: nothing added (as before)."""
+    found = _projection(applied)
+    if found is None:
+        return None
+    _, said, period = found
+    return (f"{period_text(period)} 값은 집계값이 아니라 {said}값입니다. '가장 최근'이라고 쓰지 말고 "
+            f"'{period_text(period)} {said}값'으로 씁니다.")
+
+
 def default_sentence(applied: dict[str, str]) -> str:
     """The conditions the rules chose, in one sentence written by code."""
+    if (projected := _projection_sentence(applied)) is not None:
+        return projected
     out = []
     for key, value in applied.items():
         parsed = defaults.parse_period(value) if key == defaults.PERIOD_KEY else None

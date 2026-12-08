@@ -293,6 +293,12 @@ def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...
     text = _BARE_MONTH.sub(" ", _MONTH.sub(" ", text))
     ranges = [(a, b) for a, b in _RANGE.findall(text)] + event_ranges
     text = _RANGE.sub(" ", text)
+    if year_wide_on():  # T3-120 R3: "2050~2100년" (a year past 2099 or before 1900 at either end) is a range too
+        # a 년 at one end at least: "1000부터 2000까지" is not a range of years (12/8 review)
+        wide = [m for m in _WIDE_RANGE.finditer(text) if "년" in m.group(0) or text[m.end():].lstrip().startswith("년")]
+        ranges += [(m.group(1), m.group(2)) for m in wide]
+        for m in reversed(wide):
+            text = text[: m.start()] + " " + text[m.end():]
     ranges += [(a, "9999") for a in _SINCE.findall(text)]
     text = _SINCE.sub(" ", text)
     for m in _DECADE.finditer(text):
@@ -302,6 +308,8 @@ def asked_periods(question: str, rest: str | None = None, labels: tuple[str, ...
             ranges.append(decade)
     text = _DECADE.sub(" ", text)
     singles += _YEAR.findall(text)
+    if year_wide_on():  # T3-120 R3: "2100년" is a year the question names (a year the table lacks is then refused)
+        singles += [y for y in _WIDE_YEAR.findall(text) if y not in singles]
     if event_singles:  # in question order: before the years when the event comes first ("코로나 직전 해와 2025년")
         year_at = next((m.start() for m in _YEAR.finditer(question)), len(question))
         singles = event_singles + singles if event_at < year_at else singles + event_singles
@@ -1051,6 +1059,31 @@ def region_short(on: bool):
 
 def region_short_on() -> bool:
     return _REGION_SHORT.get()
+
+
+# ---------------------------------------------------------------- T3-120 R3: years outside 19xx·20xx
+
+# PlanPolicy.year_wide, set for one question by the pipeline (pipeline.py ask), as region_short. YEAR (shared/patterns.py,
+# part of the index code) reads 19xx and 20xx only; a four-digit year written with 년 outside them ("2100년", "1800년")
+# is read here, not in shared/, so the saved table indexes stay valid. Not a cohort ("2100년생") nor a decade ("2100년대").
+_YEAR_WIDE: ContextVar[bool] = ContextVar("kosis_year_wide", default=False)
+# two years joined by ~ / - / 부터 that YEAR_RANGE (19xx|20xx at both ends) does not read: "2050~2100년", "1890-1910년"
+_WIDE_RANGE = re.compile(r"(?<!\d)((?:1[0-9]|2[0-9])\d{2})\s*년?\s*(?:~|-|부터)\s*((?:1[0-9]|2[0-9])\d{2})(?!\d)(?=\s*년|\s*까지)")
+_WIDE_YEAR = re.compile(r"(?<!\d)((?:1[0-8]|2[1-9])\d{2})(?=\s*년(?!\s*생)(?!대(?:[에의는엔도를와과]|부터|까지|초|말|중반|후반|[^가-힣]|$)))")
+
+
+@contextmanager
+def year_wide(on: bool):
+    """T3-120 R3: read four-digit years with 년 outside 19xx·20xx while the block runs (on), or as before (off)."""
+    token = _YEAR_WIDE.set(on)
+    try:
+        yield
+    finally:
+        _YEAR_WIDE.reset(token)
+
+
+def year_wide_on() -> bool:
+    return _YEAR_WIDE.get()
 
 
 def region_short_forms(index: TableIndex) -> dict[str, tuple[tuple[str, str], ...]]:

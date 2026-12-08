@@ -325,7 +325,8 @@ PLAN_POLICY_FIELDS = ("confidence", "fallback", "plan_layout", "plan_llm", "grou
                       "fill_log", "today", "rank_totals", "cond_fill", "ask_kind", "json_plan", "json_checks",
                       "conf_gate", "multi_names", "multi_mode", "single_mode", "ask_shape",
                       "table_rewrite", "region_short", "period_cap", "rank_n", "unit_label", "plan_check",
-                      "answer_pick")  # T3-104, T3-106, T3-107, T3-109, T3-110, T3-112, T3-117
+                      "answer_pick", "check_log", "year_wide", "proj_note", "check_fail",
+                      "check_asked", "subtotal_fix")  # T3-104, T3-106, T3-107, T3-109, T3-110, T3-112, T3-117, T3-120
 PIPELINE_MEMBERS = ("ask", "client", "org_id", "table", "prompt_version", "system_prompt", "answer_model",
                     "decision_metadata", "settings", "retry_interval")
 CONFTEST_NAMES = ("write_table", "household_rows", "pop_rows", "PARQUET_COLUMNS", "CATALOG_COLUMNS")

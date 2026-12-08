@@ -48,6 +48,7 @@ from kosis_chat.shared.patterns import (  # isort: skip  # loop 12: a parent nam
     COUNT_WORD, JOIN_AFTER, SUBJECT_AFTER, WITHIN_AFTER, refers_after,
 )
 from kosis_chat.shared.periods import capped, period_text  # isort: skip
+from kosis_chat.judge import subtotal  # isort: skip  # T3-120 R8
 
 _UNIT_SUFFIX = UNIT_PAREN  # old name (T1-28 S2b: one trailing '(...)' pattern)
 RECENT_POINTS = 5  # "최근 추이" with no number of years, as in scope.py
@@ -425,7 +426,7 @@ def _not_aggregatable(p: Parsed, index: TableIndex, resolved: Resolved, **_) -> 
     for name, codes in resolved.codes.items():
         axis = index.axes[name]
         scenario = SCENARIO_AXIS.search(name) or any(SCENARIO_AXIS.search(axis.labels[c]) for c in codes)
-        if len(codes) >= 2 and not axis.has_total and scenario:
+        if len(codes) >= 2 and not subtotal.has_total(axis) and scenario:
             what = "·".join(_show(axis.labels[c].split("(")[0]) for c in sorted(codes))
             return refuse("not_aggregatable", "not_aggregatable", what=what)
     named = named_measures(index, resolved)
@@ -480,7 +481,7 @@ def defaults(p: Parsed, index: TableIndex, resolved: Resolved, cells: Targets) -
     """What the answer assumes when the question leaves it open: the period, and the scenario of a projection."""
     out: dict[str, str] = {}
     for name, axis in index.axes.items():
-        if name == ITEM_AXIS or name in resolved.codes or axis.has_total or not SCENARIO_AXIS.search(name):
+        if name == ITEM_AXIS or name in resolved.codes or subtotal.has_total(axis) or not SCENARIO_AXIS.search(name):
             continue
         base = next((label for label in axis.labels.values() if label.startswith(_DEFAULT_SCENARIO)), None)
         if base:

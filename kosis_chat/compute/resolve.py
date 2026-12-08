@@ -24,6 +24,7 @@ from kosis_chat.shared.events import event_key as _key
 from kosis_chat.shared.events import load_events
 from kosis_chat.shared.periods import capped
 from kosis_chat.judge import messages
+from kosis_chat.judge import subtotal  # T3-120 R8
 from kosis_chat.judge.question import ITEM_AXIS, Axis
 
 from kosis_ai.schemas import PeriodSpec, SelectStep, TargetSpec  # isort: skip
@@ -89,7 +90,9 @@ def resolve_target(axis: Axis, spec: TargetSpec) -> list[str]:
 def _totals(axis: Axis) -> list[str]:
     """Codes whose label names the whole category, top level first; a '총…' label before 계/합계, since a table
     can hold both and then '합계' is a subtotal (TX_11025_A000_A 거주외국인별: 합계 = 외국인주민, 총인구 = everyone)."""
-    found = [c for c, label in axis.labels.items() if _whole_label(label)]
+    labels = list(axis.labels.values())
+    # T3-120 R8 (subtotal_fix on): a stem's subtotal is not the category's whole (off: is_subtotal is always False)
+    found = [c for c, label in axis.labels.items() if _whole_label(label) and not subtotal.is_subtotal(label, labels)]
     return sorted(found, key=lambda c: (axis.depth(c), not axis.labels[c].strip().startswith("총"), c))
 
 
