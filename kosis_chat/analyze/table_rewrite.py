@@ -10,17 +10,23 @@ The reply is used only when code finds nothing wrong with it (check): every quot
 number of the question is still said, and no number is new unless it is part of a quoted name. No number of the table is
 read or written here; the rules read the sentence and code computes. Whether the reread plan is used is decided by the
 caller (graph/adapters.py): only when the rules place it.
+
+T3-116: the model is told [오늘] (PlanPolicy.today) and writes a year said from today ("작년", "3년 전") as the year it
+comes to (not a word only compared with: "작년 대비"); that year is no new number for check. With a date, a rewrite whose
+periods begin and end in years the rules read, the question writes or its words said from today come to is not lost for
+its periods (lost): the rules read "작년" beside another year as the year before that one.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import date
 
 from pydantic import BaseModel
 
 from kosis_chat.analyze import prompts
-from kosis_chat.judge.question import TableIndex, squash
+from kosis_chat.judge.question import TableIndex, asked_periods, compared_with, own_names, squash, today_hits
 from kosis_chat.llm.calls import ModelAccess
 from kosis_chat.llm.model import STATUS_OK
 from kosis_chat.schemas.resources import LLMKeyMissing
@@ -64,8 +70,19 @@ def _names(index: TableIndex) -> set[str]:
     return {n for n in out if n}
 
 
-def check(question: str, rewritten: str, index: TableIndex) -> list[str]:
-    """What is wrong with the rewrite ([]: nothing). Code only: no model is asked."""
+def today_words(question: str | None, today: date | None, index: TableIndex | None = None) -> list[tuple[re.Match, int]]:
+    """T3-116: the question's words said from today that the rewrite writes as years (SYSTEM_PROMPT rule 4), each with
+    its year: judge/question.py today_hits (not inside a name of the table, not "작년 동월") less a word only compared
+    with ("작년 대비", "3년 전보다": compared_with), which the rewrite keeps. None without a date."""
+    if today is None or not question:
+        return []
+    names = own_names(index, tuple(sorted(_names(index)))) if index is not None else []
+    return [(m, year) for m, year in today_hits(question, today, names) if not compared_with(question, m)]
+
+
+def check(question: str, rewritten: str, index: TableIndex, today: date | None = None) -> list[str]:
+    """What is wrong with the rewrite ([]: nothing). Code only: no model is asked. today (T3-116): the year a word of the
+    question said from today comes to (today_words) is no new number, and the N of that "N년 전" may be gone with it."""
     text = rewritten.strip()
     if not text:
         return ["empty"]
@@ -81,9 +98,16 @@ def check(question: str, rewritten: str, index: TableIndex) -> list[str]:
     problems += [f"not_a_name:{q}" for q in quoted if squash(q) not in names]
     asked = _NUM.findall(question)
     said = _NUM.findall(text)
-    problems += [f"number_dropped:{n}" for n in dict.fromkeys(asked) if n not in said]
+    words = today_words(question, today, index)
+    years = {str(year) for _, year in words}
+    kept = question  # the question less each "N년 전" written as its year: its N may be gone, no other N
+    for m, _ in reversed(words):
+        if m.lastgroup == "n":
+            kept = f"{kept[:m.start()]} {kept[m.end():]}"
+    problems += [f"number_dropped:{n}" for n in dict.fromkeys(_NUM.findall(kept)) if n not in said]
     in_names = {n for q in quoted for n in _NUM.findall(q)}
-    problems += [f"number_new:{n}" for n in dict.fromkeys(said) if n not in asked and n not in in_names]
+    problems += [f"number_new:{n}" for n in dict.fromkeys(said)
+                 if n not in asked and n not in in_names and n not in years]
     # what the question measures and in which direction it bounds a range must still be said (in a name or outside)
     problems += [f"word_dropped:{w}" for w in KEPT_WORDS if w in question and w not in text]
     return problems
@@ -102,15 +126,33 @@ def _narrows(index, axis: str, codes) -> bool:
     return not all(squash(labels.get(c, "")) in TOTALS for c in codes)
 
 
-def lost(before, after, *, settled: bool = False, index=None) -> list[str]:
+def _periods_explained(before, after, question: str | None, today: date | None, index) -> bool:
+    """T3-116: with a date, do the rewrite's periods begin and end in years the rules read, the question writes or its
+    words said from today come to (today_words)?"""
+    if today is None or not question or not after.periods:
+        return False
+    asked = asked_periods(question)
+    known = {p[:4] for p in [*before.periods, *asked.singles, *(p for r in asked.ranges for p in r)]}
+    known |= {str(year) for _, year in today_words(question, today, index)}
+    years = [p[:4] for p in after.periods]
+    return {min(years), max(years)} <= known
+
+
+def lost(before, after, *, settled: bool = False, index=None, question: str | None = None,
+         today: date | None = None) -> list[str]:
     """What the plan of the question asked had read and the plan of a rewrite no longer has ([]: nothing): a rewrite may
     settle what the rules left open, never change what they read (a category's codes, the periods, the kind of
-    question, the category ranked over)."""
+    question, the category ranked over).
+
+    question, today (T3-116): the question asked and the date the rewrite was told. Other periods are not lost when the
+    rewrite's begin and end in years the rules read, the question writes or its words said from today come to
+    (_periods_explained; "작년 대비" is no such word, nor anything without a date)."""
     out = [f"codes:{axis}" for axis, codes in before.codes.items() if codes and after.codes.get(axis) != codes]
     if settled:  # T3-112 "always": the rules had placed the question; a rewrite may not add a condition it never asked
         out += [f"added:{axis}" for axis, codes in after.codes.items()
                 if codes and not before.codes.get(axis) and _narrows(index, axis, codes)]
-    if before.periods and list(after.periods) != list(before.periods):
+    if (before.periods and list(after.periods) != list(before.periods)
+            and not _periods_explained(before, after, question, today, index)):
         out.append("periods")
     if before.type is not None and after.type != before.type:
         out.append("type")
@@ -119,10 +161,17 @@ def lost(before, after, *, settled: bool = False, index=None) -> list[str]:
     return out
 
 
-def ask(question: str, index: TableIndex, name: str, llm: ModelAccess, *, called: bool = False
-        ) -> tuple[str | None, LLMCall | None, dict]:
-    """(the rewritten question or None, the call or None, what happened): one model call, never two."""
-    user = f"{menu(index, name)}\n\n[질문]\n{question}"
+def user_message(question: str, index: TableIndex, name: str, today: date | None = None) -> str:
+    """The table's names, [오늘] (T3-116: "정해지지 않음" without a date) and the question."""
+    said = today.isoformat() if today is not None else "정해지지 않음"
+    return f"{menu(index, name)}\n\n[오늘] {said}\n\n[질문]\n{question}"
+
+
+def ask(question: str, index: TableIndex, name: str, llm: ModelAccess, *, called: bool = False,
+        today: date | None = None) -> tuple[str | None, LLMCall | None, dict]:
+    """(the rewritten question or None, the call or None, what happened): one model call, never two. today (T3-116,
+    PlanPolicy.today): what a period said from today is counted from."""
+    user = user_message(question, index, name, today)
     try:
         result, call = llm.ask(SPAN, SYSTEM_PROMPT, user, RewriteReply, called=called, max_tokens=MAX_TOKENS)
     except LLMKeyMissing:
@@ -130,7 +179,7 @@ def ask(question: str, index: TableIndex, name: str, llm: ModelAccess, *, called
     if result.status != STATUS_OK:
         return None, call, {"status": result.status}
     sentence = (result.value.question or "").strip()
-    problems = check(question, sentence, index)
+    problems = check(question, sentence, index, today)
     meta = {"status": "ok" if not problems else "rejected", "sentence": sentence}
     if problems:
         meta["problems"] = problems
@@ -138,4 +187,5 @@ def ask(question: str, index: TableIndex, name: str, llm: ModelAccess, *, called
     return sentence, call, meta
 
 
-__all__ = ["MAX_TOKENS", "PROMPT_FILE", "SPAN", "SYSTEM_PROMPT", "VERSION", "RewriteReply", "ask", "check", "menu"]
+__all__ = ["MAX_TOKENS", "PROMPT_FILE", "SPAN", "SYSTEM_PROMPT", "VERSION", "RewriteReply", "ask", "check", "menu",
+           "today_words", "user_message"]

@@ -120,6 +120,7 @@ class StatState(BaseModel):
     compose_prompt: str | None = None
     parts: SkipValidation[list[Any] | None] = None
     verified: bool = False
+    cite_ids: SkipValidation[list[str] | None] = None  # T3-117 answer_pick "on": the facts the sentence must cite
     chart_out: Any = None  # kosis_ai.schemas.ChartSpec (written by the chart branch, node "chart")
     stat: Any = None  # kosis_ai.schemas.StatAnswer (render / answer_final)
     fallback: Any = None  # chatbot.Answer of the fallback chatbot

@@ -84,14 +84,15 @@ def unnamed_places(parts: list, computed: Computed) -> list[str]:
             if i in cited and name not in text and _SIDO_TAIL.sub("", name) not in text]
 
 
-def verify(parts: list, computed: Computed) -> list[str]:
+def verify(parts: list, computed: Computed, cite_ids: list[str] | None = None) -> list[str]:
+    """cite_ids (T3-117, PlanPolicy.answer_pick "on"): the facts that must be cited; None: every main fact."""
     problems: list[str] = []
     by_id = {f.id: f for f in computed.result.facts}
     cited = [p.fact_id for p in parts if isinstance(p, FactPart)]
     unknown = [i for i in cited if i not in by_id]
     if unknown:
         problems.append(f"없는 사실 번호: {', '.join(unknown)}")
-    missing = [i for i in computed.main if i not in cited]
+    missing = [i for i in (computed.main if cite_ids is None else cite_ids) if i not in cited]
     if missing:
         problems.append(f"빠진 사실: {', '.join('{' + i + '}' for i in missing)}")
     periods, labels = allowed_numbers(computed)

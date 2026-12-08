@@ -29,11 +29,33 @@ OLD_COMPOSE_SYSTEM = '당신은 KOSIS 통계표의 계산 결과를 한국어 �
 OLD_COMPOSE_EXAMPLE = '{"answer": "2023년 서울특별시의 1인 가구는 {f1}입니다."}'
 OLD_COMPOSE_RETRY = '[이전 답변의 문제]\n{problems}\n위 문제를 고쳐 같은 형식의 JSON 객체 하나만 다시 출력하세요.'
 
+# T3-116 (cagr, avg_change and find told to the model): the lines added to a prompt, by their line number in
+# the new file (0-based); every other line is the old text, character for character
+PLAN_ADDED = {
+    12: '  · 여러 해에 걸친 한 해 평균: cagr(b에서 a까지 연평균 증감률 %), avg_change(b에서 a까지 한 해 평균 증감량). 둘 다 "years"(b와 a 사이의 해 수)를 함께 씁니다. 예: 2012년에서 2018년까지 연평균 증감률 {"id": "g", "op": "combine", "a": "y2", "b": "y1", "fn": "cagr", "years": 6}',
+    14: '- find: 여러 시점의 값 가운데 조건에 맞는 시점 찾기. {"id": "f", "op": "find", "of": "s", "cmp": "<", "value": 500, "which": "first"}',
+    15: '  · of는 찾을 기간 전체를 고른 select입니다(예: "periods": {"kind": "range", "start": "<표의 첫 시점>", "end": "<표의 마지막 시점>"}).',
+    16: '  · cmp: >, >=, <, <=, ==. 기준은 value(질문이 말한 수를 표의 단위로 씀: 표의 단위가 천 명이고 질문이 50만 명이면 500) 또는 ref(칸 하나짜리 블록 id) 중 하나만 씁니다.',
+    17: '  · which: first(조건에 처음 맞는 시점, 기본), last(마지막으로 맞는 시점), all(맞는 시점 모두).',
+    18: '  · show에 find id를 넣으면 답은 조건에 맞는 시점과 그 값입니다. 이때 present는 value입니다.',
+}
+MULTI_ADDED = {
+    13: '  · 여러 해에 걸친 한 해 평균: cagr(b에서 a까지 연평균 증감률 %), avg_change(b에서 a까지 한 해 평균 증감량). 둘 다 "years"(b와 a 사이의 해 수)를 함께 씁니다. 예: 2012년에서 2018년까지 연평균 증감률 {"id": "g", "op": "combine", "a": "y2", "b": "y1", "fn": "cagr", "years": 6}',
+    14: '- find: 한 표의 여러 시점 값 가운데 조건에 맞는 시점 찾기. {"id": "f", "op": "find", "of": "s", "cmp": "<", "value": 500, "which": "first"}',
+    15: '  · of는 찾을 기간 전체를 고른 select입니다. cmp: >, >=, <, <=, ==. 기준은 value(질문이 말한 수를 그 표의 단위로 씀) 또는 ref(칸 하나짜리 블록 id) 중 하나만 씁니다.',
+    16: '  · which: first(조건에 처음 맞는 시점, 기본), last(마지막으로 맞는 시점), all(맞는 시점 모두). show에 find id를 넣으면 답은 조건에 맞는 시점과 그 값이고, present는 value입니다.',
+}
+OLD_MULTI_SYSTEM = '당신은 통계 질문을 계산 순서(블록 계획)로 옮기는 도우미입니다. 이 질문은 표 여러 개를 함께 읽어야 풀립니다. 숫자는 쓰지 않습니다. 계산은 코드가 합니다.\n\n블록(steps), 위에서 아래 순서, 각 블록은 앞 블록의 id만 씁니다.\n- select: 한 표에서 칸 고르기. {"id": "a", "op": "select", "table": "<표 기호 A·B·C>", "item": {"codes": ["<항목 코드>"]}, "dims": {"<분류 이름>": {"codes": ["<코드>"]}}, "periods": <시점>}\n  · table은 꼭 씁니다. item·dims의 코드와 분류 이름은 그 표의 [분류 목록]에서만 씁니다.\n  · 대상: {"codes": [...]} 또는 분류 합계 {"total": true} 또는 어떤 코드의 바로 아래 전부 {"children_of": "<코드>"}\n  · 시점: {"kind": "list", "periods": ["2015"]} · {"kind": "range", "start": "2015", "end": "2020"} · {"kind": "recent", "n": 5}\n- aggregate: 여러 칸을 하나로. {"id": "m", "op": "aggregate", "of": "a", "fn": "avg"} (fn: sum, avg, min, max, first, last)\n- combine: 두 값으로 계산. {"id": "d", "op": "combine", "a": "b", "b": "a", "fn": "diff"}\n  · fn: diff(a-b), pp_diff(%끼리 차이, %p), ratio(a/b 배), pct_change(b 대비 a 증감률 %), share(a 칸들의 합 / b 칸 하나 × 100), index(b=100일 때 a), per(a/b × scale, "scale": 1000이면 1,000명당)\n  · a, b는 칸 하나짜리 select나 aggregate·combine 결과여야 합니다(share의 a만 여러 칸 가능).\n  · 두 표의 단위가 천명과 명처럼 배수만 다르면 코드가 맞춰 계산합니다. 단위를 직접 바꾸지 않습니다.\n  · orient: "larger_first"(큰 값에서 작은 값을 뺌), 기본은 a-b 그대로\n\n규칙\n1. 주어진 표마다 select가 하나 이상 있어야 합니다. 질문의 결론(차이, 비율, 1,000명당 값, 증감)은 combine으로 계산합니다.\n2. 질문이 말한 분류는 모두 dims에 적습니다. 적지 않은 분류는 코드가 합계로 채웁니다.\n3. 시점은 각 표의 [시점] 형식(연 YYYY, 월 YYYYMM)으로 씁니다. 질문이 말한 연도·월을 빠짐없이 씁니다. 질문에 시점이 없으면 모든 표에 있는 가장 최근 시점 하나를 고릅니다.\n4. 기간이 나뉜 두 표(옛 표와 새 표)는 각 표에 있는 시점만 그 표에서 고릅니다.\n5. show에는 답에 보여 줄 블록 id를 순서대로 씁니다(읽은 값과 계산 결과 모두).\n6. present: value(값 하나), trend(시간에 따른 변화), compare(두 값 비교), share(비중) 중 하나.\n7. 표에 없는 원인·전망은 계산하지 않습니다.\n\n출력: 설명 없이 JSON 객체 하나 {"steps": [...], "show": [...], "present": "..."}'
+OLD_REWRITE_SYSTEM = '당신은 통계 질문을 [표]의 말로 다시 쓰는 도우미입니다. 숫자 값은 쓰지 않고 계산도 하지 않습니다. 다시 쓴 질문은 규칙이 읽어 표에서 값을 찾고 코드가 계산합니다.\n\n규칙\n1. 질문의 낱말이 [표]의 분류 값·항목 이름과 다르면, 뜻이 같은 [표]의 이름으로 바꾸고 작은따옴표로 감쌉니다(예: 남자 → \'남편\', 고령 인구 → \'65세 이상\'). 이름은 [표]에 적힌 글자 그대로 씁니다. 맞는 이름이 없으면 그 낱말은 그대로 둡니다.\n2. 여러 분류 값을 묶는 말(3명 이상, 20대, 65세 이상)은 그대로 둡니다. 규칙이 [표]의 이름으로 나눠 더합니다.\n3. 계산은 아래 꼴 하나로 씁니다. [시점] [대상]의 [값] [계산]\n   - 계산 말은 이것만 씁니다: 합, 차이, 비교, 비율, 비중, 증감률, 순위, 평균, 변화.\n   - 비교할 대상이 둘 이상이면 "A와 B의"처럼 대상을 이어 씁니다(예: \'남편\'과 \'아내\'의 3명 이상 가구 비율 차이).\n   - "더한 값", "그리고" 같은 풀어 쓴 단계는 쓰지 않습니다.\n4. 시점 말(2020년, 작년, 최근 3년, 2015년부터 2020년까지)은 원래 질문에 쓰인 그대로 둡니다. 새 연도나 숫자를 만들지 않습니다.\n5. 원래 질문의 조건(시점, 지역, 대상, 그 밖의 분류)과 측정 말(비율, 비중, 평균, 월 등)을 빠짐없이 옮기고, 없는 조건을 더하지 않습니다.\n6. 이미 [표]의 말로 쓰여 있으면 질문을 그대로 돌려줍니다.\n\n출력: 설명 없이 JSON 객체 하나 {"question": "다시 쓴 질문"}\n\n[예] [표] 섬·가구원수별 등대지기 가구 비율 | 분류: 부부별: 계, 남편, 아내 / 가구원수별: 계, 1~2명, 3~5명, 6명 이상 | 시점: 2010~2030 | 단위: %\n질문: 2030년 3명 이상 가구 비율을 남자 여자로 비교해줘\n{"question": "2030년 \'남편\'과 \'아내\'의 3명 이상 가구 비율 차이"}'
+# T3-116: rule 4 of analyze-rewrite-v1.md (a year said from today is written from [오늘]), old -> new
+REWRITE_RULE_4 = ('4. 시점 말(2020년, 작년, 최근 3년, 2015년부터 2020년까지)은 원래 질문에 쓰인 그대로 둡니다. 새 연도나 숫자를 만들지 않습니다.',
+                  '4. 오늘을 기준으로 한 시점 말(올해, 작년, 재작년, 내년, N년 전)은 [오늘]의 연도에서 센 연도로 바꿔 씁니다(예: [오늘]이 2031-03-02이면 작년 → 2030년, 3년 전 → 2028년). [오늘]이 "정해지지 않음"이면 그대로 둡니다. 비교하는 말("작년 대비", "전년보다", "전년 동월")은 그대로 둡니다. 그 밖의 시점 말(2020년, 최근 3년, 2015년부터 2020년까지)은 원래 질문에 쓰인 그대로 두고, 새 연도나 숫자를 만들지 않습니다.')
+
 # (module, constant, the old text, the prompts module, the .md file)
 CASES = [
     (fill, "SYSTEM_PROMPT", OLD_FILL_SYSTEM, analyze_prompts, "analyze-fill-v2.md"),
     (fill, "RETRY", OLD_FILL_RETRY, analyze_prompts, "analyze-fill-v2-retry.md"),
-    (write, "SYSTEM_PROMPT", OLD_PLAN_SYSTEM, analyze_prompts, "analyze-plan-v1.md"),
+    # analyze-plan-v1.md: the old constant and the lines T3-116 added (test_plan_prompts_are_the_old_text_and_...)
     (write, "EXAMPLES", OLD_PLAN_EXAMPLES, analyze_prompts, "analyze-plan-v1-examples.md"),
     (write, "RETRY", OLD_PLAN_RETRY, analyze_prompts, "analyze-plan-v1-retry.md"),
     (event_lookup, "SYSTEM_PROMPT", OLD_EVENT_SYSTEM, analyze_prompts, "event-lookup-v1.md"),
@@ -49,6 +71,43 @@ def test_md_text_is_the_old_constant(module, name, old, loader, file):
     assert loader.load(file) == old
     text = (ROOT / "kosis_chat" / loader.__name__.split(".")[1] / "prompts" / file).read_text(encoding="utf-8")
     assert text == old + "\n"  # the file: the text and one final newline (a CRLF checkout reads the same)
+
+
+def _with_lines(old: str, added: dict[int, str]) -> str:
+    lines = old.split("\n")
+    for at in sorted(added):  # ascending final positions: each insert leaves the earlier ones in place
+        lines.insert(at, added[at])
+    return "\n".join(lines)
+
+
+def _file_text(file: str) -> str:
+    return (ROOT / "kosis_chat" / "analyze" / "prompts" / file).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("file", "old", "added"), [("analyze-plan-v1.md", OLD_PLAN_SYSTEM, PLAN_ADDED),
+                                                    ("analyze-plan-multi-v1.md", OLD_MULTI_SYSTEM, MULTI_ADDED)])
+def test_plan_prompts_are_the_old_text_and_the_t3_116_lines(file, old, added):
+    """T3-116 told the model of blocks the engine already had (cagr, avg_change, find): exactly these lines were added."""
+    expected = _with_lines(old, added)
+    assert analyze_prompts.load(file) == expected
+    assert _file_text(file) == expected + "\n"
+
+
+def test_plan_prompts_load_as_the_writers_prompts():
+    from kosis_chat.analyze import multi
+
+    assert write.SYSTEM_PROMPT == _with_lines(OLD_PLAN_SYSTEM, PLAN_ADDED)
+    assert multi.SYSTEM_PROMPT == _with_lines(OLD_MULTI_SYSTEM, MULTI_ADDED)
+
+
+def test_rewrite_prompt_is_the_old_text_with_the_t3_116_rule_4():
+    from kosis_chat.analyze import table_rewrite
+
+    old_rule, new_rule = REWRITE_RULE_4
+    assert OLD_REWRITE_SYSTEM.count(old_rule) == 1
+    expected = OLD_REWRITE_SYSTEM.replace(old_rule, new_rule)
+    assert table_rewrite.SYSTEM_PROMPT == analyze_prompts.load("analyze-rewrite-v1.md") == expected
+    assert _file_text("analyze-rewrite-v1.md") == expected + "\n"
 
 
 def test_versions_come_from_the_file_names():
@@ -80,7 +139,9 @@ def test_md_files_are_package_data():
     listed |= {p.name for p in (ROOT / "kosis_chat" / "compose" / "prompts").glob("*.md")}
     # T1-30 added the multi-table plan prompt, T3-86 the pick (no old Python constant to compare them with)
     assert listed == {c[4] for c in CASES} | {"analyze-plan-multi-v1.md", "analyze-plan-multi-v1-examples.md",
-                                              "analyze-pick-v1.md", "analyze-rewrite-v1.md", "analyze-slots-v1.md"}  # T3-104
+                                              "analyze-pick-v1.md", "analyze-rewrite-v1.md", "analyze-slots-v1.md",  # T3-104
+                                              "analyze-plan-v1.md",  # T3-116
+                                              "answer-pick-v1.md"}  # T3-117
 
 
 def test_prompts_load_from_a_clean_interpreter(tmp_path):
@@ -89,4 +150,4 @@ def test_prompts_load_from_a_clean_interpreter(tmp_path):
             "from kosis_chat.analyze import write; print(compose.VERSION, len(write.SYSTEM_PROMPT))" % str(ROOT))
     done = subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["compose-v2", str(len(OLD_PLAN_SYSTEM))]
+    assert done.stdout.split() == ["compose-v2", str(len(write.SYSTEM_PROMPT))]

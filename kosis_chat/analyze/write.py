@@ -39,8 +39,9 @@ from kosis_chat.analyze.schemas import Placed  # isort: skip  # re-export: moved
 
 VERSION = prompts.version(prompts.PLAN)
 PERIODS_SHOWN = 8  # a long period list shows its first and last periods
+# every CombineFn has its word (T3-116: the plan prompt tells the model of avg_change, which had none: a KeyError)
 FN_WORDS = {"diff": "차이", "pp_diff": "차이(%p)", "ratio": "배수", "pct_change": "증감률", "share": "비중",
-            "per": "비율", "cagr": "연평균 증감률", "index": "지수(기준=100)"}
+            "per": "비율", "cagr": "연평균 증감률", "index": "지수(기준=100)", "avg_change": "연평균 증감", "sum": "합"}
 SYSTEM_PROMPT = prompts.load(prompts.PLAN)
 EXAMPLES = prompts.load(prompts.PLAN_EXAMPLES)
 RETRY = prompts.load(prompts.PLAN_RETRY)
@@ -128,7 +129,7 @@ CHECK_RULES = (
     "뜻이 맞는 코드를 적고(질문의 표현이 목록의 이름과 달라도 뜻이 같으면 그 코드입니다), 조건이 없으면 "
     '{"total": true}를 적습니다.\n'
     "- present가 compare, share, trend이면 값을 읽는 데서 끝내지 않고 combine 블록으로 계산해 show에 넣습니다. "
-    "차이는 diff, 몇 배는 ratio, 증감률은 pct_change, 비중은 share입니다."
+    "차이는 diff, 몇 배는 ratio, 증감률은 pct_change(여러 해의 한 해 평균이면 cagr), 비중은 share입니다."
 )
 # a question that asks for a rate or a multiple, not a difference (F2); an item that is itself a % is left alone
 RATE_ASKED = re.compile(r"몇\s*배|(증가|감소|증감|변화|상승|하락|성장)\s*[률율]|몇\s*(%|퍼센트|프로)")

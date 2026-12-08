@@ -57,6 +57,7 @@ class VerifyIn(BoundaryModel):
     parts: SkipValidation[list]
     computed: SkipValidation[Computed]
     attempt: int = 0
+    cite_ids: SkipValidation[list[str] | None] = None  # T3-117: the facts that must be cited (None: main)
 
 
 class VerifyOut(BoundaryModel):
@@ -97,6 +98,7 @@ class ComposeLLMIn(BoundaryModel):
     problems: SkipValidation[list[str]] = Field(default_factory=list)
     prompt: str | None = None
     called: bool = False
+    cite_ids: SkipValidation[list[str] | None] = None  # T3-117 (PlanPolicy.answer_pick "on"): None = every main fact
 
 
 class ComposeLLMOut(BoundaryModel):

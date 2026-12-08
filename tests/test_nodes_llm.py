@@ -305,8 +305,9 @@ def test_decision_keys_are_unchanged():
         "fill_retry", "fill_retry_status", "unresolved_after_fill", "event_lookup", "plan", "plan_status",
         "plan_problems", "plan_retry", "plan_retry_status", "plan_retry_problems", "type", "pattern", "compose",
         "compose_status", "verify_problems", "template_problems", "label_digits", "numbers_verified", "chart",
-        "caveats", "fallback_prompt", "pick"}  # pick: T3-86 (PlanPolicy.cond_fill)
-    assert len(DECISION_KEYS) == 30
+        "caveats", "fallback_prompt", "pick",  # pick: T3-86 (PlanPolicy.cond_fill)
+        "answer_pick"}  # T3-117 (PlanPolicy.answer_pick)
+    assert len(DECISION_KEYS) == 31
     assert set(spans.SPAN_NAMES) == {"judge", "analyze.rules", "analyze.llm_pick", "analyze.llm_fill", "analyze.llm_fill_retry",
                                      "analyze.llm_plan", "analyze.llm_plan_retry", "event_lookup", "compute", "compose",
                                      "verify", "template", "fallback_chatbot"}

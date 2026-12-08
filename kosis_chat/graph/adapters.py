@@ -32,6 +32,7 @@ from kosis_chat.analyze.schemas import (
     PlanWriteIn,
 )
 from kosis_chat.chart.schemas import ChartIn
+from kosis_chat.compose import pick as answer_pick_mod
 from kosis_chat.compose.schemas import COMPOSE_MAX_ATTEMPTS, CaveatsIn, ComposeLLMIn, TemplateIn, VerifyIn
 from kosis_chat.compose.verify import label_digits
 from kosis_chat.compute.schemas import ComputeIn
@@ -40,6 +41,7 @@ from kosis_chat.judge.question import ITEM_AXIS
 from kosis_chat.judge.schemas import JudgeIn
 from kosis_chat.graph.legacy import FallbackIn  # legacy/fallback.py, through graph/legacy.py
 from kosis_chat.llm.calls import ModelAccess
+from kosis_chat.llm.model import STATUS_OK as _CALL_OK
 from kosis_chat.render.schemas import AnswerFinalIn, RenderIn
 from kosis_chat.render.source import to_source
 from kosis_chat.schemas.resources import PlanPolicy, StatResources
@@ -359,7 +361,7 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                                                            ctx.planner, called=called)
                 else:
                     sentence, call, meta = table_rewrite.ask(state.question, res.index, res.table.meta.tbl_nm,
-                                                             ctx.planner, called=called)
+                                                             ctx.planner, called=called, today=ctx.policy.today)
                 if call is not None:
                     if ctx.policy.fill_log == "on":  # what comes from the question, only when the policy logs it
                         logged = {f"rewrite.{k}": (v if isinstance(v, str) else repr(v))[:2000] for k, v in meta.items()}
@@ -369,8 +371,12 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                     again, _ = planned(state.model_copy(update={"question": sentence}), ctx)
                     meta["route"] = again.get("step_route")
                     if again.get("step_route") == "built" and rule is not None and again.get("plan") is not None:
+                        # T3-116: the sentence written with [오늘] (way "on") may read other periods when the question,
+                        # its words said from today or the rules account for them; the slots were told no date: none
+                        told = way != "slot"
                         if lost := table_rewrite.lost(rule, again["plan"], settled=out.get("step_route") == "built",
-                                                       index=res.index):
+                                                       index=res.index, question=state.question if told else None,
+                                                       today=ctx.policy.today if told else None):
                             meta["lost"] = lost  # the rewrite changed what the rules had read: not used
                             meta["route"] = "lost"
                     if meta["route"] == "built":
@@ -556,10 +562,14 @@ def plan_check_node(res: StatResources) -> Callable:
         policy = ctx.policy
         json_plan = policy.json_plan in ("fallback", "first")
         try:
+            # T3-116: after a failed check the replan is not shown what the rules read (blank; the check's [검사] hint
+            # stays, write.REVIEW_MARKS) and a long category lists the names nearest to the question (near), as
+            # _shadow. After a calculation's refusal the rules' reading and the other hints are shown, as before.
             written = step_plan_write_llm(
                 PlanWriteIn(question=state.question, rule=state.rule if state.rule is not None else state.plan,
                             called=True, hints=list(dict.fromkeys(hints)), layout=policy.plan_layout,
-                            today=policy.today, rank_totals=policy.rank_totals == "on", near=json_plan,
+                            today=policy.today, rank_totals=policy.rank_totals == "on",
+                            near=json_plan or not refused, blank=not refused,
                             guard=json_plan and policy.json_checks == "on"), res, llm=ctx.planner)
             records.extend(written.calls)
             placed = written.placed if written.route == "placed" else None
@@ -603,26 +613,94 @@ def caveats_node(step: Step, res: StatResources) -> Callable:
     return caveats
 
 
+# ---------------------------------------------------------------- answer pick (T3-117), before the first sentence
+
+
+def answer_pick(state: StatState, ctx: StatContext) -> dict:
+    """T3-117 (PlanPolicy.answer_pick, compose/pick.py): run inside compose_llm before its first attempt (no node of its
+    own: a node there would make the first compose call wait for the chart branch). The state update it makes.
+
+    "off": {} (nothing recorded). Otherwise: when main has a computed fact and two or more facts with a value, one call
+    of the sentence's model (ctx.llm) picks the facts the sentence must cite and the key number, checked by code
+    (pick.checked). One main fact with a value: that fact is the key, no call. "on" with a pick that stands sets
+    cite_ids (compose and verify read it); "shadow", a failed call or a pick that fails its checks leave cite_ids None
+    (main, as before). Span "answer_pick" records pick.key / pick.answer / pick.applied / pick.status; meta
+    "answer_pick" the same."""
+    mode = ctx.policy.answer_pick
+    if mode == "off" or state.computed is None:
+        return {}
+    facts = answer_pick_mod.candidates(state.computed)
+    started = time.perf_counter()
+    if len(facts) == 1:
+        key = facts[0].id
+        span = step_span(answer_pick_mod.SPAN, started, "ok", **{"pick.by": "rule", "pick.key": key,
+                                                                "pick.applied": mode == "on", "pick.status": "one"})
+        return {"records": [span], "meta": {"answer_pick": {"mode": mode, "by": "rule", "key": key, "status": "one",
+                                                             "applied": mode == "on"}}}
+    if not answer_pick_mod.needed(facts):
+        status = "too_many" if len(facts) > answer_pick_mod.MAX_CARDS else "skipped"
+        return {"meta": {"answer_pick": {"mode": mode, "status": status}}}
+    try:  # fail-open: a card or a check that raises leaves main (the answer as with "off"), never the turn
+        cards = answer_pick_mod.cards(facts, state.computed)
+    except Exception as error:  # noqa: BLE001
+        return {"meta": {"answer_pick": {"mode": mode, "status": "error", "error": repr(error)[:200]}}}
+    result, call = ctx.llm.ask(answer_pick_mod.SPAN, answer_pick_mod.SYSTEM_PROMPT,
+                               answer_pick_mod.user_prompt(state.question, cards), answer_pick_mod.PickReply,
+                               called=called_before(state.records), max_tokens=answer_pick_mod.MAX_TOKENS)
+    if result.status != _CALL_OK:
+        picked, status = None, result.status
+    else:
+        try:
+            picked, why = answer_pick_mod.checked(result.value, facts, state.computed)
+        except Exception:  # noqa: BLE001 - fail-open, as above
+            picked, why = None, "error"
+        status = why or "ok"
+    applied = mode == "on" and picked is not None
+    found = {"pick.by": "llm", "pick.status": status, "pick.applied": applied, "pick.cards": len(cards),
+             "pick.key": picked.key if picked else None,
+             "pick.answer": ",".join(picked.cite_ids) if picked else None,
+             "pick.added": ",".join(picked.added) if picked and picked.added else None}
+    call = call.model_copy(update={"attributes": {**call.attributes, **found}})
+    meta = {"answer_pick": {"mode": mode, "by": "llm", "status": status, "applied": applied,
+                            "key": found["pick.key"], "cite_ids": picked.cite_ids if picked else None}}
+    out: dict = {"records": [call], "meta": meta}
+    if applied:
+        out["cite_ids"] = picked.cite_ids
+    return out
+
+
 # ---------------------------------------------------------------- compose <-> verify, template (the one loop, D3)
 
 
 def compose_llm_node(step: Step, res: StatResources) -> Callable:
     def compose_llm(state: StatState, runtime) -> dict:
+        ctx = _ctx(runtime)
+        picked = answer_pick(state, ctx) if state.compose_attempt == 0 else {}  # T3-117: "off" -> {}
+        records = picked.get("records", [])
+        cite_ids = picked.get("cite_ids", state.cite_ids)
         written = step(ComposeLLMIn(question=state.question, computed=state.computed, cautions=state.shown,
                                     context_ids=state.context_ids, attempt=state.compose_attempt,
                                     problems=state.compose_problems, prompt=state.compose_prompt,
-                                    called=called_before(state.records)), res, llm=_ctx(runtime).llm)
-        return {"records": [written.call], "meta": written.meta, "compose_prompt": written.prompt, "parts": written.parts,
-                "step_route": written.route}
+                                    called=called_before([*state.records, *records]), cite_ids=cite_ids), res,
+                       llm=ctx.llm)
+        out = {"records": [*records, written.call], "meta": {**picked.get("meta", {}), **written.meta},
+               "compose_prompt": written.prompt, "parts": written.parts, "step_route": written.route}
+        if "cite_ids" in picked:
+            out["cite_ids"] = cite_ids
+        return out
     return compose_llm
 
 
 def verify_node(step: Step, res: StatResources) -> Callable:
-    def verify(state: StatState) -> dict:
+    def verify(state: StatState, runtime) -> dict:
         attempt = state.compose_attempt
-        checked, started = timed(step, VerifyIn(parts=state.parts, computed=state.computed, attempt=attempt), res)
+        reasons = _ctx(runtime).policy.answer_pick != "off"  # T3-117: the reasons on the span; "off" as before
+        checked, started = timed(step, VerifyIn(parts=state.parts, computed=state.computed, attempt=attempt,
+                                                cite_ids=state.cite_ids), res)
         problems = checked.problems
-        span = step_span("verify", started, "error" if problems else "ok", attempt=attempt, problems=len(problems))
+        # T3-117: why a sentence was sent back (verify.reasons), for the caller's trace
+        span = step_span("verify", started, "error" if problems else "ok", attempt=attempt, problems=len(problems),
+                         **({"verify.reasons": " | ".join(problems)[:500]} if problems and reasons else {}))
         meta: dict[str, Any] = {"verify_problems": [*state.meta.get("verify_problems", []), problems]}
         out = {"records": [span], "meta": meta}
         if checked.route == "ok":

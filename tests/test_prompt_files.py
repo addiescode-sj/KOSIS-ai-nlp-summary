@@ -16,7 +16,8 @@ FILES = sorted([*(ROOT / "analyze" / "prompts").glob("*.md"), *(ROOT / "compose"
 
 
 def test_there_are_prompt_files():
-    assert len(FILES) == 14  # T1-30: analyze-plan-multi-v1 and its examples; T3-86: analyze-pick-v1; T3-104: rewrite, slots
+    assert len(FILES) == 15  # T1-30: analyze-plan-multi-v1 and its examples; T3-86: analyze-pick-v1; T3-104: rewrite, slots;
+    # T3-117: answer-pick-v1
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)

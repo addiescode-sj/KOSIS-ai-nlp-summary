@@ -93,16 +93,24 @@ def direction(fact: Fact) -> str:
 
 
 _KIND_WORDS = {"growth": "증감률", "difference": "차이", "share": "비중", "ratio": "배수", "avg": "평균", "sum": "합계",
-               "per": "비율"}
+               "per": "비율", "cagr": "연평균 증감률", "avg_change": "연평균 증감"}
 # A per of 1,000 or more ('f1 / f2 * 1000', births per 1,000 people): not a share, though it holds '* 100' (T1-30).
 _PER_LARGE = re.compile(r"/\s*f\d+\s*\*\s*10{3,}$")
 _SUM = re.compile(r"^f\d+(?:\s*\+\s*f\d+)+$")
 _AVG = re.compile(r"^\(f\d+(?:\s*\+\s*f\d+)+\)\s*/\s*\d+$")
+# T3-116: what the plan engine writes for cagr ('((f2 / f1) ** (1 / 5) - 1) * 100') and avg_change ('(f2 - f1) / 5'),
+# which read as a growth rate and as a multiple before
+_CAGR = re.compile(r"\*\*\s*\(1\s*/")
+_AVG_CHANGE = re.compile(r"^\(f\d+\s*-\s*f\d+\)\s*/\s*\d+$")
 
 
 def derived_kind(fact: Fact) -> str:
-    """What a computed fact is, read from its derivation: 차이, 증감률, 비중, 배수, 평균 or 합계."""
+    """What a computed fact is, read from its derivation: 차이, 증감률, 연평균 증감률, 연평균 증감, 비중, 배수, 평균 or 합계."""
     expr = fact.derivation or ""
+    if _CAGR.search(expr):
+        return _KIND_WORDS["cagr"]
+    if _AVG_CHANGE.match(expr.strip()):
+        return _KIND_WORDS["avg_change"]
     if _SUM.match(expr):
         return _KIND_WORDS["sum"]
     if _AVG.match(expr):
