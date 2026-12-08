@@ -178,7 +178,13 @@ class PlanPolicy(BaseModel):
       fails gets the model's own plan once with the reason as a hint, which is checked too. When that is not placed or
       fails as well, the first answer is given with a fixed caveat. A rules' plan the calculation refuses for its classes
       or units (not for a missing value) gets the model's plan once too. A failed check call passes. "shadow": the check
-      runs and is recorded on its span; the answer is as with "off". "off": as before."""
+      runs and is recorded on its span; the answer is as with "off". "off": as before.
+    answer_pick (T3-117): "on": before the sentence is written one model call (the sentence's model) picks, among the
+      main facts, the ones the sentence must cite and the one number the question asks for (compose/pick.py); compose
+      tags the rest of main [계산 근거] and verify asks only for the picked ones. Asked only when main has a computed fact
+      and two or more facts with a value; a pick that fails its checks, or a failed call, leaves main as before. The
+      checker, charts, the grid and templates keep main. The pick is recorded on span "answer_pick" (pick.key,
+      pick.answer, pick.applied). "shadow": picked and recorded, the answer as with "off". "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -205,6 +211,7 @@ class PlanPolicy(BaseModel):
     rank_n: Literal["off", "on"] = "off"
     unit_label: Literal["off", "on"] = "off"
     plan_check: Literal["off", "shadow", "on"] = "off"
+    answer_pick: Literal["off", "shadow", "on"] = "off"
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -220,7 +227,8 @@ class PlanPolicy(BaseModel):
                 "multi_mode": self.multi_mode, "single_mode": self.single_mode,
                 "ask_shape": self.ask_shape, "table_rewrite": self.table_rewrite, "region_short": self.region_short,
                 "period_cap": self.period_cap, "rank_n": self.rank_n,
-                "unit_label": self.unit_label, "plan_check": self.plan_check}
+                "unit_label": self.unit_label, "plan_check": self.plan_check,
+                "answer_pick": self.answer_pick}
 
 
 @dataclass(frozen=True)

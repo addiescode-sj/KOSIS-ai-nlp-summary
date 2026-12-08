@@ -43,6 +43,7 @@ DECISION_KEYS = frozenset({
     "type", "pattern",  # the plan computed ("plan" too: the v3 plan code computed)
     "compose", "compose_status", "verify_problems", "template_problems", "label_digits", "numbers_verified",  # compose
     "chart", "caveats",
+    "answer_pick",  # T3-117 (PlanPolicy.answer_pick)
     "fallback_prompt",  # fallback_chatbot
 })
 

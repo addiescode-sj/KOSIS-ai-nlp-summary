@@ -53,7 +53,7 @@ def step_compose_llm(inp: ComposeLLMIn, res: StatResources, *, llm: ModelAccess)
     Node: compose_llm (span "compose", attribute attempt)
     """
     user = inp.prompt if inp.prompt is not None else compose.user_prompt(inp.question, inp.computed, inp.cautions,
-                                                                          inp.context_ids)
+                                                                          inp.context_ids, inp.cite_ids)
     if inp.problems:
         user = compose.retry_prompt(user, inp.problems)
     result, call = llm.ask("compose", compose.SYSTEM_PROMPT, user, compose.ComposeOutput, called=inp.called,
@@ -71,7 +71,7 @@ def step_verify(inp: VerifyIn, res: StatResources) -> VerifyOut:
     Side effects: none
     Node: verify (span "verify")
     """
-    problems = verify(inp.parts, inp.computed)
+    problems = verify(inp.parts, inp.computed, inp.cite_ids)
     if not problems:
         route = "ok"
     else:

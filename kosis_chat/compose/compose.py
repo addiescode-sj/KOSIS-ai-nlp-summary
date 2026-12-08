@@ -33,8 +33,12 @@ _PLACEHOLDER = re.compile(rf"\{{\s*({FACT_ID.pattern})\s*\}}")
 RANK_RULE = "- 순위 사실(— 가장 높음, 두 번째, 3번째 …)은 모두 넣고, 각각 그 곳의 이름을 값 바로 앞에 씁니다(예: 서울특별시({f1}))."
 
 
-def fact_line(fact: Fact, main: bool, context: bool = False) -> str:
-    tag = "[반드시 인용]" if main else "[보조]" if context else "[참고]"
+# T3-117 (PlanPolicy.answer_pick): what a [계산 근거] fact is, said in the user prompt only when one is tagged
+BASIS_RULE = "- [계산 근거] 사실은 답을 계산한 재료입니다. 답을 설명하는 데 도움이 될 때만 넣습니다."
+
+
+def fact_line(fact: Fact, main: bool, context: bool = False, basis: bool = False) -> str:
+    tag = "[반드시 인용]" if main else "[계산 근거]" if basis else "[보조]" if context else "[참고]"
     if fact.derivation:
         what = f"{derived_kind(fact)} ({fact.derivation})"
         way = f" ({direction(fact)})" if is_change(fact) else ""
@@ -46,10 +50,19 @@ def fact_line(fact: Fact, main: bool, context: bool = False) -> str:
 
 
 def user_prompt(question: str, computed: Computed, cautions: list[str] | None = None,
-                context_ids: list[str] | None = None) -> str:
+                context_ids: list[str] | None = None, cite_ids: list[str] | None = None) -> str:
+    """cite_ids (T3-117, PlanPolicy.answer_pick "on"): the main facts the sentence must cite; the rest of main is
+    tagged [계산 근거] (cited when it helps). None: every main fact is [반드시 인용], the prompt as before."""
     shown = set(context_ids or [])
-    lines = [fact_line(f, f.id in computed.main, f.id in shown) for f in computed.result.facts]
+    if cite_ids is None:
+        lines = [fact_line(f, f.id in computed.main, f.id in shown) for f in computed.result.facts]
+    else:
+        cite, main = set(cite_ids), set(computed.main)
+        lines = [fact_line(f, f.id in cite, f.id in shown, f.id in main and f.id not in cite)
+                 for f in computed.result.facts]
     extra = "\n\n[주의]\n" + "\n".join(f"- {c}" for c in cautions) if cautions else ""
+    if cite_ids is not None and set(computed.main) - set(cite_ids):
+        extra += f"\n\n[계산 근거]\n{BASIS_RULE}"
     # T3-109 S2b: off, the prompt as before; on, only a ranking that kept 3+ places (not a comparison's two picks)
     if rank_n_on() and len(place_keys(computed.picked)) >= 3:
         extra += f"\n\n[순위]\n{RANK_RULE}"
