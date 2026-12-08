@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from kosis_chat.compute import Computed
 from kosis_chat.shared.labels import fact_label, item_label
-from kosis_chat.shared.numbers import derived_kind, direction, format_fact
+from kosis_chat.shared.numbers import derived_kind, direction, format_fact, is_change
 from kosis_chat.shared.periods import period_text, span_text
 from kosis_chat.shared.texts import josa
 from kosis_chat.shared.patterns import FACT_ID
@@ -280,7 +280,8 @@ def _tables(facts: list[Fact], by_id: dict[str, Fact], seen: set[str] | None = N
 def _listed(facts: list[Fact], computed: Computed) -> list:
     """plan (a plan the model wrote), worded by its blocks (S6): each cell as '시점 대상 값', each computed number as
     '<what it was computed from>의 <what it is> 값' ('2005년 경기도·부산광역시의 차이'), from the facts' own labels.
-    A number is shown without its sign, so a negative computed one gets its minus here."""
+    A change (is_change) is shown without its sign, so a negative one gets its minus here; any other computed number
+    (a cagr, an average change, a ratio) is shown with its own sign (T3-116: it read '--5.03%' before)."""
     by_id = {f.id: f for f in computed.result.facts}
 
     def name_of(fact: Fact) -> str:
@@ -302,7 +303,7 @@ def _listed(facts: list[Fact], computed: Computed) -> list:
     parts: list = []
     for n, fact in enumerate(facts):
         name = name_of(fact)
-        if fact.derivation and fact.value is not None and fact.value < 0:
+        if is_change(fact) and fact.value is not None and fact.value < 0:
             name += " -"
         parts += [_t(f"{', ' if n else ''}{name}" + ("" if name.endswith("-") else " ")), _f(fact)]
     return parts + [_t("입니다.")]

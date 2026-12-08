@@ -10,7 +10,13 @@
   · fn: diff(a-b), pp_diff(%끼리 차이, %p), ratio(a/b 배), pct_change(b 대비 a 증감률 %), share(a 칸들의 합 / b 칸 하나 × 100), index(b=100일 때 a)
   · a, b는 칸 하나짜리 select나 aggregate·combine 결과여야 합니다(share의 a만 여러 칸 가능).
   · orient: "larger_first"(큰 값에서 작은 값을 뺌), 기본은 a-b 그대로
+  · 여러 해에 걸친 한 해 평균: cagr(b에서 a까지 연평균 증감률 %), avg_change(b에서 a까지 한 해 평균 증감량). 둘 다 "years"(b와 a 사이의 해 수)를 함께 씁니다. 예: 2012년에서 2018년까지 연평균 증감률 {"id": "g", "op": "combine", "a": "y2", "b": "y1", "fn": "cagr", "years": 6}
 - map + rank: 분류의 여러 코드마다 같은 계산을 하고 순위. {"id": "m", "op": "map", "axis": "<분류 이름>", "codes": [...], "body": [select에서 그 분류를 {"codes": ["*"]}로 쓴 블록들], "result": "<body 블록 id>"}, {"id": "k", "op": "rank", "of": "m", "pick": "max"}
+- find: 여러 시점의 값 가운데 조건에 맞는 시점 찾기. {"id": "f", "op": "find", "of": "s", "cmp": "<", "value": 500, "which": "first"}
+  · of는 찾을 기간 전체를 고른 select입니다(예: "periods": {"kind": "range", "start": "<표의 첫 시점>", "end": "<표의 마지막 시점>"}).
+  · cmp: >, >=, <, <=, ==. 기준은 value(질문이 말한 수를 표의 단위로 씀: 표의 단위가 천 명이고 질문이 50만 명이면 500) 또는 ref(칸 하나짜리 블록 id) 중 하나만 씁니다.
+  · which: first(조건에 처음 맞는 시점, 기본), last(마지막으로 맞는 시점), all(맞는 시점 모두).
+  · show에 find id를 넣으면 답은 조건에 맞는 시점과 그 값입니다. 이때 present는 value입니다.
 
 규칙
 1. 코드는 [분류 목록]에서 '=' 앞의 값만 씁니다. 분류 이름도 목록 그대로 씁니다. 항목은 item에, 나머지 분류는 dims에 넣습니다.

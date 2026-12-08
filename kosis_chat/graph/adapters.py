@@ -359,7 +359,7 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                                                            ctx.planner, called=called)
                 else:
                     sentence, call, meta = table_rewrite.ask(state.question, res.index, res.table.meta.tbl_nm,
-                                                             ctx.planner, called=called)
+                                                             ctx.planner, called=called, today=ctx.policy.today)
                 if call is not None:
                     if ctx.policy.fill_log == "on":  # what comes from the question, only when the policy logs it
                         logged = {f"rewrite.{k}": (v if isinstance(v, str) else repr(v))[:2000] for k, v in meta.items()}
@@ -369,8 +369,12 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                     again, _ = planned(state.model_copy(update={"question": sentence}), ctx)
                     meta["route"] = again.get("step_route")
                     if again.get("step_route") == "built" and rule is not None and again.get("plan") is not None:
+                        # T3-116: the sentence written with [오늘] (way "on") may read other periods when the question,
+                        # its words said from today or the rules account for them; the slots were told no date: none
+                        told = way != "slot"
                         if lost := table_rewrite.lost(rule, again["plan"], settled=out.get("step_route") == "built",
-                                                       index=res.index):
+                                                       index=res.index, question=state.question if told else None,
+                                                       today=ctx.policy.today if told else None):
                             meta["lost"] = lost  # the rewrite changed what the rules had read: not used
                             meta["route"] = "lost"
                     if meta["route"] == "built":
@@ -556,10 +560,14 @@ def plan_check_node(res: StatResources) -> Callable:
         policy = ctx.policy
         json_plan = policy.json_plan in ("fallback", "first")
         try:
+            # T3-116: after a failed check the replan is not shown what the rules read (blank; the check's [검사] hint
+            # stays, write.REVIEW_MARKS) and a long category lists the names nearest to the question (near), as
+            # _shadow. After a calculation's refusal the rules' reading and the other hints are shown, as before.
             written = step_plan_write_llm(
                 PlanWriteIn(question=state.question, rule=state.rule if state.rule is not None else state.plan,
                             called=True, hints=list(dict.fromkeys(hints)), layout=policy.plan_layout,
-                            today=policy.today, rank_totals=policy.rank_totals == "on", near=json_plan,
+                            today=policy.today, rank_totals=policy.rank_totals == "on",
+                            near=json_plan or not refused, blank=not refused,
                             guard=json_plan and policy.json_checks == "on"), res, llm=ctx.planner)
             records.extend(written.calls)
             placed = written.placed if written.route == "placed" else None

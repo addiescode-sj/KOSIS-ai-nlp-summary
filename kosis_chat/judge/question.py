@@ -205,6 +205,31 @@ _BASE_AFTER = re.compile(r"도?(?:보다|과|와|하고|이랑|랑|부터|까지
 _AGAINST = re.compile(r"도?\s*(?:보다|대비|에?\s*비해|에?\s*비하)")  # said of every such year: nothing is the subject
 _TWO_DIGIT_YEAR = re.compile(r"(?<!\d)\d{2}\s*년(?!\s*(?:전|간|동안|째|차|이상|이하|미만|초과|넘))")  # a base year of its own
 _YEAR_BASE = re.compile(r"(?:19|20)\d{2}\s*년?\s*(?:을|를)?\s*기준")
+_BACK = {"this": 0, "last": 1, "two": 2, "next": -1}  # FROM_TODAY's groups: years back from today
+
+
+def own_names(index: TableIndex, labels: tuple[str, ...] = ()) -> list[str]:
+    """The squashed names a word said from today may be part of ("5년 전 거주지별"): labels, the table's name, its
+    categories' names and its items (T3-116: shared by _from_today and analyze/table_rewrite.py)."""
+    items = index.axes[ITEM_AXIS].labels.values() if ITEM_AXIS in index.axes else ()
+    return [*labels, *(squash(n) for n in (getattr(index.table.meta, "tbl_nm", "") or "", *index.axes, *items))]
+
+
+def today_hits(question: str, today: date, names: list[str] | tuple[str, ...] = ()) -> list[tuple[re.Match, int]]:
+    """The words of the question said from today (FROM_TODAY) with the year each comes to; not one inside a name
+    (own_names) and not the year of an implied period ("작년 동월"). T3-116: shared by _from_today and
+    analyze/table_rewrite.py."""
+    hits: list[tuple[re.Match, int]] = []
+    for m in FROM_TODAY.finditer(question):
+        if _SAME_MONTH_AFTER.match(question, m.end()) or any(squash(m.group(0)) in name for name in names):
+            continue
+        hits.append((m, today.year - (int(m.group("n")) if m.lastgroup == "n" else _BACK[m.lastgroup])))
+    return hits
+
+
+def compared_with(question: str, hit: re.Match) -> bool:
+    """Is the word said from today only what something is compared with ("작년 대비", "3년 전보다")? T3-116."""
+    return _AGAINST.match(question, hit.end()) is not None
 
 
 def _from_today(question: str, rest: str, labels: tuple[str, ...], index: TableIndex, today: date
@@ -220,14 +245,7 @@ def _from_today(question: str, rest: str, labels: tuple[str, ...], index: TableI
     plain = asked_periods(question, rest, labels)
     if plain.recent_n or _TWO_DIGIT_YEAR.search(question) or (plain.explicit and _YEAR_BASE.search(question)):
         return None
-    items = index.axes[ITEM_AXIS].labels.values() if ITEM_AXIS in index.axes else ()
-    names = [*labels, *(squash(n) for n in (getattr(index.table.meta, "tbl_nm", "") or "", *index.axes, *items))]
-    back = {"this": 0, "last": 1, "two": 2, "next": -1}
-    hits: list[tuple[re.Match, int]] = []
-    for m in FROM_TODAY.finditer(question):
-        if _SAME_MONTH_AFTER.match(question, m.end()) or any(squash(m.group(0)) in name for name in names):
-            continue
-        hits.append((m, today.year - (int(m.group("n")) if m.lastgroup == "n" else back[m.lastgroup])))
+    hits = today_hits(question, today, own_names(index, labels))
     said = len(hits)
     if plain.explicit:
         hits = [(m, year) for m, year in hits if m.lastgroup == "two"]

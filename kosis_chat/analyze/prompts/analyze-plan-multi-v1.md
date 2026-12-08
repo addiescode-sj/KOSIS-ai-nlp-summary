@@ -11,6 +11,10 @@
   · a, b는 칸 하나짜리 select나 aggregate·combine 결과여야 합니다(share의 a만 여러 칸 가능).
   · 두 표의 단위가 천명과 명처럼 배수만 다르면 코드가 맞춰 계산합니다. 단위를 직접 바꾸지 않습니다.
   · orient: "larger_first"(큰 값에서 작은 값을 뺌), 기본은 a-b 그대로
+  · 여러 해에 걸친 한 해 평균: cagr(b에서 a까지 연평균 증감률 %), avg_change(b에서 a까지 한 해 평균 증감량). 둘 다 "years"(b와 a 사이의 해 수)를 함께 씁니다. 예: 2012년에서 2018년까지 연평균 증감률 {"id": "g", "op": "combine", "a": "y2", "b": "y1", "fn": "cagr", "years": 6}
+- find: 한 표의 여러 시점 값 가운데 조건에 맞는 시점 찾기. {"id": "f", "op": "find", "of": "s", "cmp": "<", "value": 500, "which": "first"}
+  · of는 찾을 기간 전체를 고른 select입니다. cmp: >, >=, <, <=, ==. 기준은 value(질문이 말한 수를 그 표의 단위로 씀) 또는 ref(칸 하나짜리 블록 id) 중 하나만 씁니다.
+  · which: first(조건에 처음 맞는 시점, 기본), last(마지막으로 맞는 시점), all(맞는 시점 모두). show에 find id를 넣으면 답은 조건에 맞는 시점과 그 값이고, present는 value입니다.
 
 규칙
 1. 주어진 표마다 select가 하나 이상 있어야 합니다. 질문의 결론(차이, 비율, 1,000명당 값, 증감)은 combine으로 계산합니다.

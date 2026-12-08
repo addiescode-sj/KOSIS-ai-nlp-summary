@@ -29,7 +29,7 @@ from kosis_chat.schemas.resources import LLMKeyMissing
 from kosis_chat.schemas.state import LLMCall
 
 SPAN = "analyze.plan_check"
-MAX_TOKENS = 400
+MAX_TOKENS = 800  # T3-116: was 400 (a reply cut short did not parse: the check passed)
 PLAN_CHARS = 1800  # the plan as written, cut (a long plan is mostly its codes)
 FACTS_SHOWN = 40  # facts listed (a ranking or a series can read many cells)
 # the caveat said when the first answer is given after its check and the model's plan both failed (no number in it)

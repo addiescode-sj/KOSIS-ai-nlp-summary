@@ -174,8 +174,10 @@ def plan_check_node(res: MultiResources) -> Callable:
         if mode == "shadow" or reply is None or reply.ok:
             return {"records": records, "meta": {"plan_check": first}, "step_route": "ok"}
         try:
+            # T3-116: the replan lists the names nearest to the question (names, the one-table replan's near). The
+            # multi-table prompt has no [규칙으로 찾은 것] line, so there is no blank to set.
             written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=True, layout=ctx.policy.plan_layout,
-                                                      names=ctx.policy.multi_names == "on", hints=[plan_check.hint(reply)]),
+                                                      names=True, hints=[plan_check.hint(reply)]),
                                           res, llm=ctx.planner)
             records.extend(written.calls)
             again: dict = {"replan": written.route}
