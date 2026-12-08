@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kosis_chat.analyze import conf_gate, confidence, pick, plan_check, plan_guard, table_rewrite, table_slots, write
+from kosis_chat.analyze import asked_match, conf_gate, confidence, pick, plan_check, plan_guard, table_rewrite, table_slots, write
 from kosis_chat.analyze.node import step_plan_pick, step_plan_write_llm
 from kosis_chat.analyze.rules import build_plan
 from kosis_chat.analyze.schemas import (
@@ -36,6 +36,7 @@ from kosis_chat.compose import pick as answer_pick_mod
 from kosis_chat.compose.schemas import COMPOSE_MAX_ATTEMPTS, CaveatsIn, ComposeLLMIn, TemplateIn, VerifyIn
 from kosis_chat.compose.verify import label_digits
 from kosis_chat.compute.schemas import ComputeIn
+from kosis_chat.graph import check_handling  # T3-120
 from kosis_chat.graph.spans import step_span
 from kosis_chat.judge.question import ITEM_AXIS
 from kosis_chat.judge.schemas import JudgeIn
@@ -44,6 +45,7 @@ from kosis_chat.llm.calls import ModelAccess
 from kosis_chat.llm.model import STATUS_OK as _CALL_OK
 from kosis_chat.render.schemas import AnswerFinalIn, RenderIn
 from kosis_chat.render.source import to_source
+from kosis_chat.render import text as render_text
 from kosis_chat.schemas.resources import PlanPolicy, StatResources
 from kosis_chat.schemas.state import StatState, StepSpan, called_before
 
@@ -354,6 +356,8 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
             rule = rule.model_copy(update={"unresolved": list(out["unresolved"])})
         for way in ways:
             meta: dict = {"status": "error"}
+            at: int | None = None  # T3-120 R0: where this way's call is in records
+            sentence = periods = None
             try:
                 called = called_before([*state.records, *records])
                 if way == "slot":
@@ -367,9 +371,11 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                         logged = {f"rewrite.{k}": (v if isinstance(v, str) else repr(v))[:2000] for k, v in meta.items()}
                         call = call.model_copy(update={"attributes": {**call.attributes, **logged}})
                     records.append(call)
+                    at = len(records) - 1
                 if sentence is not None:
                     again, _ = planned(state.model_copy(update={"question": sentence}), ctx)
                     meta["route"] = again.get("step_route")
+                    periods = getattr(again.get("plan"), "periods", None)
                     if again.get("step_route") == "built" and rule is not None and again.get("plan") is not None:
                         # T3-116: the sentence written with [오늘] (way "on") may read other periods when the question,
                         # its words said from today or the rules account for them; the slots were told no date: none
@@ -382,6 +388,7 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                     if meta["route"] == "built":
                         meta["used"] = True
                         tried[way] = meta
+                        _log_rewrite(records, at, ctx.policy, sentence, periods, meta)
                         # T3-112: only a rewrite that was used is shown to the checker beside the question (a
                         # rewrite lost or not placed was not what the calculation read)
                         again = again | {k: v.model_copy(update={"question": state.question})  # the question asked
@@ -393,8 +400,24 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                 meta = {"status": "error", "error": type(exc).__name__}
             meta.setdefault("used", False)
             tried[way] = meta
+            _log_rewrite(records, at, ctx.policy, sentence, periods, meta)
         return out | {"records": records, "rewrite": None, "meta": {**out.get("meta", {}), "rewrite": tried}}
     return plan_rules
+
+
+REWRITE_LOG_CHARS = 300  # T3-120 R0: the rewritten sentence kept on its call
+
+
+def _log_rewrite(records: list, at: int | None, policy: PlanPolicy, sentence, periods, meta: dict) -> None:
+    """T3-120 R0 (PlanPolicy.check_log "on"): what became of a table rewrite, on its own call (analyze.llm_rewrite):
+    the sentence, the periods its plan read, the route, what it lost and whether it was used."""
+    if policy.check_log != "on" or at is None or not (0 <= at < len(records)):
+        return
+    call = records[at]
+    logged = {"rewrite.text": (sentence or "")[:REWRITE_LOG_CHARS], "rewrite.periods": str(list(periods or [])),
+              "rewrite.route": str(meta.get("route") or meta.get("status") or ""), "rewrite.lost": str(meta.get("lost") or ""),
+              "rewrite.used": bool(meta.get("used"))}
+    records[at] = call.model_copy(update={"attributes": {**call.attributes, **logged}})
 
 
 def _fill_rate_hint(question: str, filled, res: StatResources, policy: PlanPolicy) -> str | None:
@@ -517,15 +540,21 @@ def table_text(question: str, res: StatResources, plan) -> str:
 def _checked(state: StatState, ctx: StatContext, res: StatResources, plan, built, computed, called: bool,
              records: list) -> tuple[plan_check.CheckReply | None, dict]:
     """One check of a computed plan (the call, if any, appended to records). A fault while the check's text is made
-    is a check that could not be made: it passes."""
+    is a check that could not be made: it passes. T3-120 (PlanPolicy.check_asked): what was asked is written first and
+    compared with the plan by code (graph/check_handling.combined)."""
+    asked = ctx.policy.check_asked
     try:
         reply, call, meta = plan_check.check(
             state.question, plan=plan_check.plan_text(getattr(plan, "type", None), built.plan),
             facts=plan_check.facts_text(computed.result.facts, computed.main), table=table_text(state.question, res, plan),
-            llm=ctx.planner, rewrite=state.rewrite, today=ctx.policy.today, called=called)
+            llm=ctx.planner, rewrite=state.rewrite, today=ctx.policy.today, called=called, asked=asked != "off")
     except Exception as exc:  # noqa: BLE001  recorded, never raised
         return None, {"status": "error", "error": type(exc).__name__}
+    names = asked_match.table_names(res.index, res.table.meta.tbl_nm) if asked != "off" else []
+    reply, meta = check_handling.combined(reply, meta, state.question, built.plan, computed.result.facts, asked, names)
     if call is not None:
+        if "match" in meta:
+            call = call.model_copy(update={"attributes": {**call.attributes, "check.match": str(meta["match"])[:300]}})
         records.append(call)
     return reply, meta
 
@@ -540,7 +569,12 @@ def plan_check_node(res: StatResources) -> Callable:
       again and, when it passes (or cannot be checked), it is the answer (its query from step_compute). Otherwise the
       first answer stands, with plan_check.DOUBT said (state.doubts, read by caveats).
     - "on", reached from compute's "replan" (a rules' plan the calculation refused for its classes or units): the model's
-      plan once; placed and not failing its check, it answers; otherwise the refusal stands (step_route "refused")."""
+      plan once; placed and not failing its check, it answers; otherwise the refusal stands (step_route "refused").
+
+    T3-120: check_asked compares what was asked with the plan (check_handling.combined); check_fail "on" refuses a
+    failed check by its kind instead of the first answer with DOUBT (a cell the table lacks, confirmed by code, without
+    the model's plan; the other kinds when the model's plan does not mend them), "shadow" only records it; check_log and
+    check_fail keep a step span "plan_check.result" (check_handling.attributes)."""
     from kosis_chat.compute.node import step_compute  # here: the graph's compute step, as build.py's node table has it
 
     def plan_check_step(state: StatState, runtime) -> dict:
@@ -549,17 +583,40 @@ def plan_check_node(res: StatResources) -> Callable:
         refused = state.step_route == "replan"
         if mode == "off" and not refused:
             return {"step_route": "ok"}
+        started = time.perf_counter()
+        policy = ctx.policy
+        handle = check_handling.handling(policy)
         records: list = []
+
+        def done(out: dict, final: str, first: dict | None = None, again: dict | None = None) -> dict:
+            """The node's output with the T3-120 step span (made only when its switches are on)."""
+            if check_handling.wanted(policy):
+                span = step_span(check_handling.SPAN, started,
+                                 **check_handling.attributes(policy, final=final, first=first, again=again))
+                out = out | {"records": [*out.get("records", []), span]}
+            return out
+
+        names: list[str] = []
         if refused:
             hints = [*state.hints, plan_check.refusal_hint(state.refusal.reason, state.refusal.message)]
             first: dict = {"refused": state.refusal.reason}
+            reply = None
         else:
             reply, first = _checked(state, ctx, res, state.plan, state.built, state.computed,
                                     called_before(state.records), records)
             if mode == "shadow" or reply is None or reply.ok:
-                return {"records": records, "meta": {"plan_check": first}, "step_route": "ok"}
-            hints = [*state.hints, plan_check.hint(reply)]
-        policy = ctx.policy
+                final = "unchecked" if reply is None else ("pass" if reply.ok else "failed")
+                return done({"records": records, "meta": {"plan_check": first}, "step_route": "ok"}, final, first)
+            hints = [*state.hints, *check_handling.hints(reply, first, policy.check_asked)]
+            # a cell failure the comparison made (a measure the table holds, not read) is not a cell the table lacks
+            names = (check_handling.lacking(reply, first, res.index, res.table.meta.tbl_nm)
+                     if handle != "off" and first.get("by") != "match" else [])
+            if names and handle == "on":  # T3-120 R1: the table lacks what the answer needs: no replan
+                refusal = check_handling.refusal("cell", first, res.index, names)
+                meta = {"plan_check": first | {"again": {"replan": "skipped"}},
+                        "route": f"{state.meta.get('route') or 'rules'}+check_refused"}
+                return done({"records": records, "meta": meta, "refusal": refusal, "step_route": "refused"},
+                            "refused:cell_lacking", first, {"replan": "skipped"})
         json_plan = policy.json_plan in ("fallback", "first")
         try:
             # T3-116: after a failed check the replan is not shown what the rules read (blank; the check's [검사] hint
@@ -570,33 +627,46 @@ def plan_check_node(res: StatResources) -> Callable:
                             called=True, hints=list(dict.fromkeys(hints)), layout=policy.plan_layout,
                             today=policy.today, rank_totals=policy.rank_totals == "on",
                             near=json_plan or not refused, blank=not refused,
-                            guard=json_plan and policy.json_checks == "on"), res, llm=ctx.planner)
+                            guard=json_plan and policy.json_checks == "on", log=policy.check_log == "on"),
+                res, llm=ctx.planner)
             records.extend(written.calls)
             placed = written.placed if written.route == "placed" else None
             again: dict = {"replan": written.route}
+            if check_handling.model_failed(written):  # T3-120: a failed call mends nothing and refuses nothing
+                again["model_failed"] = True
             if placed is not None:
                 reply2, second = _checked(state, ctx, res, placed.query_plan, placed.built, placed.computed, True, records)
                 again |= {"check": second}
                 if reply2 is None or reply2.ok:
-                    done = step_compute(ComputeIn(plan=placed.query_plan, built=placed.built,
-                                                  default_applied=state.verdict.default_applied,
-                                                  computed=placed.computed), res)
-                    if done.route == "ok":
-                        meta = {"type": placed.query_plan.type, "pattern": done.built.pattern,
-                                "plan": done.built.plan.model_dump(mode="json", exclude_none=True),
+                    done_ = step_compute(ComputeIn(plan=placed.query_plan, built=placed.built,
+                                                   default_applied=state.verdict.default_applied,
+                                                   computed=placed.computed), res)
+                    if done_.route == "ok":
+                        meta = {"type": placed.query_plan.type, "pattern": done_.built.pattern,
+                                "plan": done_.built.plan.model_dump(mode="json", exclude_none=True),
                                 "route": "check+llm_plan", "plan_check": first | {"again": again}}
-                        return {"records": records, "meta": meta, "plan": placed.query_plan, "built": done.built,
-                                "computed": done.computed, "query": done.query, "alternatives": done.alternatives,
-                                "doubts": list(written.doubts), "refusal": None, "step_route": "ok"}
-                    again["compute"] = done.route
+                        return done({"records": records, "meta": meta, "plan": placed.query_plan,
+                                     "built": done_.built, "computed": done_.computed, "query": done_.query,
+                                     "alternatives": done_.alternatives, "doubts": list(written.doubts),
+                                     "refusal": None, "step_route": "ok"}, "adopted", first, again)
+                    again["compute"] = done_.route
         except Exception as exc:  # noqa: BLE001  the model's plan or its compute failed: the first answer stands
             again = {"replan": "error", "error": type(exc).__name__}
         meta = {"plan_check": first | {"again": again}}
         if refused:
-            return {"records": records, "meta": meta, "step_route": "refused"}
+            return done({"records": records, "meta": meta, "step_route": "refused"}, "refused:calculation", first, again)
+        kind = reply.kind if reply is not None else None
+        refusal = (check_handling.refusal(kind, first, res.index, names)
+                   if handle != "off" and check_handling.refusable(again) else None)
+        which = "cell_lacking" if names else kind
+        if refusal is not None and handle == "on":  # T3-120 R1: refused by its kind, not the first answer with DOUBT
+            meta |= {"route": f"{state.meta.get('route') or 'rules'}+check_refused"}
+            return done({"records": records, "meta": meta, "refusal": refusal, "step_route": "refused"},
+                        f"refused:{which}", first, again)
+        final = f"would_refuse:{which}" if refusal is not None else "kept_doubt"
         doubts = list(dict.fromkeys([*state.doubts, plan_check.DOUBT]))
-        return {"records": records, "meta": meta | {"route": f"{state.meta.get('route') or 'rules'}+check_kept"},
-                "doubts": doubts, "step_route": "ok"}
+        return done({"records": records, "meta": meta | {"route": f"{state.meta.get('route') or 'rules'}+check_kept"},
+                     "doubts": doubts, "step_route": "ok"}, final, first, again)
     return plan_check_step
 
 
@@ -678,7 +748,9 @@ def compose_llm_node(step: Step, res: StatResources) -> Callable:
         picked = answer_pick(state, ctx) if state.compose_attempt == 0 else {}  # T3-117: "off" -> {}
         records = picked.get("records", [])
         cite_ids = picked.get("cite_ids", state.cite_ids)
-        written = step(ComposeLLMIn(question=state.question, computed=state.computed, cautions=state.shown,
+        projected = render_text.projection_caution(state.verdict.default_applied if state.verdict else {})
+        cautions = [*state.shown, projected] if projected else state.shown  # T3-120 P2 (proj_note on only)
+        written = step(ComposeLLMIn(question=state.question, computed=state.computed, cautions=cautions,
                                     context_ids=state.context_ids, attempt=state.compose_attempt,
                                     problems=state.compose_problems, prompt=state.compose_prompt,
                                     called=called_before([*state.records, *records]), cite_ids=cite_ids), res,

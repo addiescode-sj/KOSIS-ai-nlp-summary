@@ -184,7 +184,32 @@ class PlanPolicy(BaseModel):
       tags the rest of main [계산 근거] and verify asks only for the picked ones. Asked only when main has a computed fact
       and two or more facts with a value; a pick that fails its checks, or a failed call, leaves main as before. The
       checker, charts, the grid and templates keep main. The pick is recorded on span "answer_pick" (pick.key,
-      pick.answer, pick.applied). "shadow": picked and recorded, the answer as with "off". "off": as before."""
+      pick.answer, pick.applied). "shadow": picked and recorded, the answer as with "off". "off": as before.
+
+    T3-120 (each "off" is the behaviour before it; the spans and prompts are then as before):
+    check_log: "on": what the checked path decided is kept on the spans: the model's plans as written and their problems
+      (analyze.llm_plan, analyze.llm_plan_retry), the check's role and what it asked (analyze.plan_check), a step span
+      "plan_check.result" (the replan's route, whether it was used and why, the final handling) and the table rewrite (its
+      sentence, periods and what it lost, analyze.llm_rewrite).
+    year_wide: "on": a year of four digits followed by 년 ("2100년") is a year the question names even when it is not 19xx
+      or 20xx (judge/question.py), so that a year the table lacks is refused (no_period) instead of left for the latest.
+    proj_note: "on": an answer whose scenario and latest period were both chosen for the question (only a projection
+      table has a scenario category) says them in one sentence as a projected value ("2072년 중위 추계값"), not as
+      "the latest period" (render/text.py default_sentence), and the answer model is told to say it so too. The
+      scenario's caveat line stays.
+    subtotal_fix: "on": a total name 'A(단위): 계(범위)' in a category that holds other 'B(…): …' names is the total of A
+      only (judge/subtotal.py): a category the question leaves open is not read at it (the rules leave it to the
+      model's plan). Read when the question is asked; the index is unchanged.
+    check_fail (with plan_check "on"): "on": a failed check is handled by its kind instead of the first answer with a
+      caveat: cell (a name the answer needs the table does not hold, confirmed by code) is refused (no_item) without a
+      replan; period, missing_step, formula, shape and ratio_direction get the model's plan once and are refused
+      (no_period, or out_of_scope with a calculation message) when that is not placed or fails too; condition and other
+      as before. The handling is kept on the step span "plan_check.result" (check.final) whenever this is not "off". "shadow":
+      the answer as with "off", what "on" would do is kept (check.final "would_refuse:<kind>").
+    check_asked (with plan_check not "off"): the checker first writes what the question asks (operations, the answer's
+      shape, the whole of a share, the amounts needed) and code compares it with the blocks that make the answer
+      (analyze/asked_match.py). "shadow": both are kept on the span, the verdict is the checker's. "on": an operation
+      the question asks for (and its words show) that the plan does not compute fails the check too."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -212,6 +237,12 @@ class PlanPolicy(BaseModel):
     unit_label: Literal["off", "on"] = "off"
     plan_check: Literal["off", "shadow", "on"] = "off"
     answer_pick: Literal["off", "shadow", "on"] = "off"
+    check_log: Literal["off", "on"] = "off"  # T3-120 R0
+    year_wide: Literal["off", "on"] = "off"  # T3-120 R3
+    proj_note: Literal["off", "on"] = "off"  # T3-120 P2
+    check_fail: Literal["off", "shadow", "on"] = "off"  # T3-120 R1
+    check_asked: Literal["off", "shadow", "on"] = "off"  # T3-120 R2/R7
+    subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -228,7 +259,9 @@ class PlanPolicy(BaseModel):
                 "ask_shape": self.ask_shape, "table_rewrite": self.table_rewrite, "region_short": self.region_short,
                 "period_cap": self.period_cap, "rank_n": self.rank_n,
                 "unit_label": self.unit_label, "plan_check": self.plan_check,
-                "answer_pick": self.answer_pick}
+                "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
+                "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
+                "subtotal_fix": self.subtotal_fix}
 
 
 @dataclass(frozen=True)

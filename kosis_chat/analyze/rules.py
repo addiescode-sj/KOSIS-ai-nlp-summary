@@ -60,6 +60,7 @@ from kosis_chat.shared.patterns import EACH_TARGET, PERCENT, WHICH_MORE  # isort
 from kosis_chat.shared.patterns import asks_level  # isort: skip  # loop 8
 from kosis_chat.shared.patterns import COUNT_STEM_SUFFIX, TOTAL_AMOUNT, asks_gap_of, asks_relative  # isort: skip  # loop 9
 from kosis_chat.shared.patterns import candidate_nouns  # isort: skip  # loop 12
+from kosis_chat.judge import subtotal  # isort: skip  # T3-120 R8
 from kosis_chat.shared.patterns import ROLE_AXES, STAY_AXIS, VISIT_AXIS, role_kind  # isort: skip  # loop 12
 from kosis_chat.shared.patterns import BOTH_SEXES, WHOLE_AFTER  # isort: skip  # loop 16
 from kosis_chat.shared.patterns import GAP_CHANGE, GAP_WORDS  # isort: skip  # loop 18
@@ -984,7 +985,7 @@ def _names_the_table(index: TableIndex, matches: list[Match], codes: dict[str, l
     pieces = {squash(p) for p in _NAME_PIECES.split(meta.tbl_nm or "") if p.strip()}
     out: list[str] = []
     for m in matches:
-        if m.axis == ITEM_AXIS or m.code not in codes.get(m.axis, []) or not index.axes[m.axis].has_total:
+        if m.axis == ITEM_AXIS or m.code not in codes.get(m.axis, []) or not subtotal.has_total(index.axes[m.axis]):
             continue
         if (len(m.form) >= 3 and any(m.form in n for n in names)) or m.form in pieces:
             _drop_match(codes, m)
@@ -1721,7 +1722,7 @@ def _total(index: TableIndex, name: str) -> str | None:
     """The category's total: the first total name with no parent (loop 6: not a subtotal such as '임금근로자-계' under
     '취업자-계'), else the first total name."""
     axis = index.axes[name]
-    totals = [c for c, label in axis.labels.items() if is_total(label)]
+    totals = [c for c, label in axis.labels.items() if subtotal.axis_total(label, axis)]  # T3-120 R8 (off: is_total)
     if top := next((c for c in totals if axis.parents.get(c) is None), None):
         return top
     # loop 11: one name every other name nests under (an unmarked whole the index linked: '취업자' over its subtotals)

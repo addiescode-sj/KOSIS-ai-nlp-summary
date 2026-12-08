@@ -1,7 +1,7 @@
 """The multi-table graph (T1-30): a question over two or three tables, beside the one-table graph (graph/build.py).
 
     START -> judge -(final)-> answer_final -> END
-                   -(plan)-> plan_multi_llm -(placed)-> compute -> plan_check -> caveats -> compose_llm <-> verify -> compose_done
+                   -(plan)-> plan_multi_llm -(placed)-> compute -> plan_check -(ok)-> caveats -> compose_llm <-> verify -> compose_done
                                             -(clarify | refused | failed)-> answer_final         -> template -> compose_done
                                                                           caveats -> chart
              [compose_done, chart] -> render -> END
@@ -12,16 +12,18 @@ compact-v2 fallback); compose_llm, verify, template and chart are the one-table 
 computed facts only). The answer names every table: StatAnswer.sources (source = the first) and one '출처:' line.
 T3-112 (PlanPolicy.plan_check): plan_check checks the computed answer and, when it fails, asks the multi-table plan once
 more with the reason as a hint inside the node (as the one-table graph's plan_check); "off": it only passes on.
+T3-120 (PlanPolicy.check_fail "on"): a failed check refused by its kind goes plan_check -(refused)-> answer_final.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
-from kosis_chat.analyze import plan_check, write
+from kosis_chat.analyze import asked_match, plan_check, write
 from kosis_chat.analyze.node import step_plan_multi_llm
 from kosis_chat.analyze.rules import rule_plan
 from kosis_chat.analyze.schemas import Plan, PlanMultiIn
@@ -30,6 +32,7 @@ from kosis_chat.compose.caveats import caveats_of
 from kosis_chat.compose.node import step_compose_llm, step_template, step_verify
 from kosis_chat.compose.schemas import COMPOSE_MAX_ATTEMPTS
 from kosis_chat.graph import adapters
+from kosis_chat.graph import check_handling
 from kosis_chat.graph.adapters import StatContext, _ctx
 from kosis_chat.graph.spans import step_span
 from kosis_chat.judge.node import step_judge_multi
@@ -147,40 +150,80 @@ def _query(question: str, kind, built, computed) -> StatQuery:
     return StatQuery(question=question, type=kind, periods=periods, plan=built.plan)
 
 
+def _lacking(reply, meta: dict, res: MultiResources) -> list[str]:
+    """T3-120 R1 cell over several tables: the names no table holds (a name one table holds is not lacking)."""
+    lacks = [check_handling.lacking(reply, meta, r.index, r.table.meta.tbl_nm) for r in res.tables]
+    if not lacks or not all(lacks):
+        return []
+    return [name for name in lacks[0] if all(name in other for other in lacks[1:])]
+
+
 def plan_check_node(res: MultiResources) -> Callable:
     """T3-112: the one-table graph's plan_check for several tables (graph/adapters.py plan_check_node): the check, the
     multi-table plan once more with the reason as a hint, its check; the first answer with plan_check.DOUBT otherwise.
-    A failed call of the second plan is kept in the records only (not in meta plan_status, which would raise)."""
+    A failed call of the second plan is kept in the records only (not in meta plan_status, which would raise).
+    T3-120: as the one-table node (check_asked, check_fail, check_log; graph/check_handling.py); a refusal goes to
+    answer_final (step_route "refused"), with the first table's periods."""
     def plan_check_step(state: StatState, runtime) -> dict:
         ctx = _ctx(runtime)
-        mode = ctx.policy.plan_check
+        policy = ctx.policy
+        mode = policy.plan_check
         if mode == "off":
             return {"step_route": "ok"}
+        started = time.perf_counter()
+        handle = check_handling.handling(policy)
         records: list = []
 
+        def done(out: dict, final: str, first: dict | None = None, again: dict | None = None) -> dict:
+            if check_handling.wanted(policy):
+                span = step_span(check_handling.SPAN, started,
+                                 **check_handling.attributes(policy, final=final, first=first, again=again))
+                out = out | {"records": [*out.get("records", []), span]}
+            return out
+
         def checked(kind, built, computed, called: bool):
+            asked = policy.check_asked
             try:  # a fault while the check's text is made: no check, it passes
                 reply, call, meta = plan_check.check(state.question, plan=plan_check.plan_text(kind, built.plan),
                                                      facts=plan_check.facts_text(computed.result.facts, computed.main),
                                                      table=tables_text(state.question, res), llm=ctx.planner,
-                                                     today=ctx.policy.today, called=called)
+                                                     today=policy.today, called=called, asked=asked != "off")
             except Exception as exc:  # noqa: BLE001  recorded, never raised
                 return None, {"status": "error", "error": type(exc).__name__}
+            names = (asked_match.joined(asked_match.table_names(r.index, r.table.meta.tbl_nm) for r in res.tables)
+                     if asked != "off" else [])
+            reply, meta = check_handling.combined(reply, meta, state.question, built.plan, computed.result.facts, asked,
+                                                  names)
             if call is not None:
+                if "match" in meta:
+                    call = call.model_copy(update={"attributes": {**call.attributes,
+                                                                  "check.match": str(meta["match"])[:300]}})
                 records.append(call)
             return reply, meta
 
         reply, first = checked(state.plan.type, state.built, state.computed, called_before(state.records))
         if mode == "shadow" or reply is None or reply.ok:
-            return {"records": records, "meta": {"plan_check": first}, "step_route": "ok"}
+            final = "unchecked" if reply is None else ("pass" if reply.ok else "failed")
+            return done({"records": records, "meta": {"plan_check": first}, "step_route": "ok"}, final, first)
+        index = res.tables[0].index if handle != "off" else None  # the first table's periods (a refusal)
+        route = state.meta.get("route") or "llm_plan_multi"
+        # a cell failure the comparison made (a measure the table holds, not read) is not a cell the table lacks
+        names = _lacking(reply, first, res) if handle != "off" and first.get("by") != "match" else []
+        if names and handle == "on":  # T3-120 R1: no table holds what the answer needs: no replan
+            meta = {"plan_check": first | {"again": {"replan": "skipped"}}, "route": f"{route}+check_refused"}
+            return done({"records": records, "meta": meta, "step_route": "refused",
+                         "refusal": check_handling.refusal("cell", first, index, names)},
+                        "refused:cell_lacking", first, {"replan": "skipped"})
         try:
             # T3-116: the replan lists the names nearest to the question (names, the one-table replan's near). The
             # multi-table prompt has no [규칙으로 찾은 것] line, so there is no blank to set.
-            written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=True, layout=ctx.policy.plan_layout,
-                                                      names=True, hints=[plan_check.hint(reply)]),
+            written = step_plan_multi_llm(PlanMultiIn(question=state.question, called=True, layout=policy.plan_layout,
+                                                      names=True, hints=check_handling.hints(reply, first, policy.check_asked)),
                                           res, llm=ctx.planner)
             records.extend(written.calls)
             again: dict = {"replan": written.route}
+            if check_handling.model_failed(written):  # T3-120: a failed call mends nothing and refuses nothing
+                again["model_failed"] = True
             if written.route == "placed":
                 placed = written.placed
                 kind = None if placed.plan.present == "table" else placed.plan.present
@@ -190,13 +233,24 @@ def plan_check_node(res: MultiResources) -> Callable:
                     meta = {"type": kind, "pattern": placed.built.pattern,
                             "plan": placed.built.plan.model_dump(mode="json", exclude_none=True),
                             "route": "check+llm_plan_multi", "plan_check": first | {"again": again}}
-                    return {"records": records, "meta": meta, "step_route": "ok",
-                            "plan": Plan(question=state.question, type=kind, codes={}, periods=[]), "built": placed.built,
-                            "computed": placed.computed, "query": _query(state.question, kind, placed.built, placed.computed)}
+                    return done({"records": records, "meta": meta, "step_route": "ok",
+                                 "plan": Plan(question=state.question, type=kind, codes={}, periods=[]),
+                                 "built": placed.built, "computed": placed.computed,
+                                 "query": _query(state.question, kind, placed.built, placed.computed)},
+                                "adopted", first, again)
         except Exception as exc:  # noqa: BLE001  the second plan failed: the first answer stands
             again = {"replan": "error", "error": type(exc).__name__}
-        return {"records": records, "step_route": "ok", "doubts": list(dict.fromkeys([*state.doubts, plan_check.DOUBT])),
-                "meta": {"plan_check": first | {"again": again}, "route": f"{state.meta.get('route') or 'llm_plan_multi'}+check_kept"}}
+        meta = {"plan_check": first | {"again": again}}
+        refusal = (check_handling.refusal(reply.kind, first, index, names)
+                   if handle != "off" and check_handling.refusable(again) else None)
+        which = "cell_lacking" if names else reply.kind
+        if refusal is not None and handle == "on":  # T3-120 R1: refused by its kind, not the first answer with DOUBT
+            return done({"records": records, "meta": meta | {"route": f"{route}+check_refused"}, "refusal": refusal,
+                         "step_route": "refused"}, f"refused:{which}", first, again)
+        final = f"would_refuse:{which}" if refusal is not None else "kept_doubt"
+        return done({"records": records, "step_route": "ok",
+                     "doubts": list(dict.fromkeys([*state.doubts, plan_check.DOUBT])),
+                     "meta": meta | {"route": f"{route}+check_kept"}}, final, first, again)
     return plan_check_step
 
 
@@ -272,7 +326,8 @@ def build_multi_graph(res: MultiResources):
     g.add_conditional_edges("plan_multi_llm", _route,
                             {"placed": "compute", "clarify": "answer_final", "refused": "answer_final"})
     g.add_edge("compute", "plan_check")
-    g.add_edge("plan_check", "caveats")
+    # T3-120: a failed check refused by its kind (PlanPolicy.check_fail "on") answers there
+    g.add_conditional_edges("plan_check", _route, {"ok": "caveats", "refused": "answer_final"})
     g.add_edge("caveats", "compose_llm")
     g.add_edge("caveats", "chart")
     g.add_conditional_edges("compose_llm", _route, {"verify": "verify", "template": "template"})

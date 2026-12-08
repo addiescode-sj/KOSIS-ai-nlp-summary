@@ -254,6 +254,9 @@ def step_plan_fill_llm(inp: PlanFillIn, res: StatResources, *, llm: ModelAccess,
 # ---------------------------------------------------------------- plan_write_llm (analyze-plan-v1, event-lookup-v1)
 
 
+PLAN_LOG_CHARS = 1500  # T3-120 R0: what of a plan or its problems is kept on a span
+
+
 def step_event_lookup(inp: EventLookupIn, res: StatResources, *, llm: ModelAccess) -> EventLookupOut:
     """When an event the calendar lacks began, asked of the model (event-lookup-v1).
 
@@ -312,12 +315,21 @@ def step_plan_write_llm(inp: PlanWriteIn, res: StatResources, *, llm: ModelAcces
     ranked = (inp.rule.over or "") if inp.rule.type == "extreme" and inp.rule.over != PERIOD_AXIS else None
     kept_doubts: list[str] = []  # T3-91: the doubts of the plan kept in soft
     soft = None  # T1-35 (layout v3): a first plan that computes but fails a plan check; it answers if the retry does not
+    def logged(at: int, **attributes) -> None:
+        """T3-120 R0 (inp.log): what came of a plan, on its call's span (cut: a plan is mostly its codes)."""
+        if inp.log:
+            kept = {f"plan.{k}": v if isinstance(v, (bool, int)) else str(v)[:PLAN_LOG_CHARS]
+                    for k, v in attributes.items()}
+            calls[at] = calls[at].model_copy(update={"attributes": {**calls[at].attributes, **kept}})
+
     for key in ("plan", "plan_retry"):
         result, call = llm.ask(f"analyze.llm_{key}", write.SYSTEM_PROMPT, user, PlanV3,
                                called=inp.called or called_before(calls))
         calls.append(call)
+        at = len(calls) - 1
         if result.status != STATUS_OK:
             meta[f"{key}_status"] = result.status
+            logged(at, status=result.status, placed=False)
             if soft is not None:
                 break
             return out("failed")
@@ -328,6 +340,9 @@ def step_plan_write_llm(inp: PlanWriteIn, res: StatResources, *, llm: ModelAcces
                              rank_totals=inp.rank_totals, ranked=ranked)
         found = guarded(placed)
         problems = [*placed.problems, *found.hard, *(found.soft if key == "plan" else [])]  # soft: said back once
+        if inp.log:
+            logged(at, body=result.value.model_dump_json(exclude_defaults=True), computed=placed.computed is not None,
+                   placed=not problems, problems=" | ".join(map(str, problems)))
         if not problems:
             return out("placed", placed=placed, doubts=found.doubts)
         meta[f"{key}_problems"] = problems

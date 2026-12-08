@@ -221,6 +221,8 @@ class PlanWriteIn(BoundaryModel):
     near: bool = False
     blank: bool = False
     guard: bool = False
+    # T3-120 R0 (PlanPolicy.check_log): each plan as written and what came of it is kept on its call's span
+    log: bool = False
 
 
 class PlanWriteOut(BoundaryModel):
