@@ -209,7 +209,16 @@ class PlanPolicy(BaseModel):
     check_asked (with plan_check not "off"): the checker first writes what the question asks (operations, the answer's
       shape, the whole of a share, the amounts needed) and code compares it with the blocks that make the answer
       (analyze/asked_match.py). "shadow": both are kept on the span, the verdict is the checker's. "on": an operation
-      the question asks for (and its words show) that the plan does not compute fails the check too."""
+      the question asks for (and its words show) that the plan does not compute fails the check too.
+
+    T3-129 ("off" is the behaviour before it):
+    ratio_dir: "level": "A 대비 B 비율" of two counts is B as a percent of A (B / A * 100, %), not a multiple: the rules read
+      the reference (A) and the question (its labels aside) says 대비, asks 비율 and no other ratio word (몇 배, 배수,
+      나누다), no word of more / less or of a difference (MULTI_DIFF) and no change, and neither cell is in % while both
+      are counts (COUNT_KINDS); then the loop 8 level blocks (build.level) are built (analyze/rules.py _ratio_as_level).
+      A reference that is a place ("서울 대비 부산 인구 비율") is read the same way, as a percent. And a table rewrite
+      (table_rewrite) whose plan no longer has the reference cell the question's own plan had (none, or another) is
+      not used (table_rewrite.reference_lost: lost "reference"); the question as asked goes the route of before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -243,6 +252,7 @@ class PlanPolicy(BaseModel):
     check_fail: Literal["off", "shadow", "on"] = "off"  # T3-120 R1
     check_asked: Literal["off", "shadow", "on"] = "off"  # T3-120 R2/R7
     subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
+    ratio_dir: Literal["off", "level"] = "off"  # T3-129
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -261,7 +271,7 @@ class PlanPolicy(BaseModel):
                 "unit_label": self.unit_label, "plan_check": self.plan_check,
                 "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
                 "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
-                "subtotal_fix": self.subtotal_fix}
+                "subtotal_fix": self.subtotal_fix, "ratio_dir": self.ratio_dir}
 
 
 @dataclass(frozen=True)

@@ -998,17 +998,20 @@ def _names_the_table(index: TableIndex, matches: list[Match], codes: dict[str, l
 
 def rule_plan(question: str, index: TableIndex, default_applied: dict[str, str] | None = None, *,
               group_sum: bool = False, today: date | None = None, rank_totals: bool = False,
-              ask_kind: bool = False, group_chain: bool = False, ask_shape: bool = False) -> Plan:
+              ask_kind: bool = False, group_chain: bool = False, ask_shape: bool = False,
+              ratio_dir: bool = False) -> Plan:
     """The rules' plan for the question (the module's docstring). group_chain (T3-99, PlanPolicy.group_sum "chain"): an
     age group over several targets of one other category is each target's sum over the ages, then compared (gsum). group_sum (T3-79, PlanPolicy.group_sum): read an
     age the question says whole over the table's ages (or leave it open; GROUP_OF_TARGETS: left to the model).
     today (T3-82, PlanPolicy.today): the date the years said from today are counted from. rank_totals (T3-84): a
     ranking's candidates are read without the totals (_pool_of). ask_kind (T3-87, PlanPolicy.ask_kind): an ordinal that
     is a part of a category's name ranks nothing (_name_ordinals), and 비율 of two cells in % asks for no multiple of them
-    (_comparison_of)."""
+    (_comparison_of). ratio_dir (T3-129, PlanPolicy.ratio_dir "level"): "A 대비 B 비율" of two counts is B as a percent of
+    A (_ratio_as_level)."""
     ages: list[str] = []
     plan = _rule_plan(question, index, default_applied, group_sum, today, rank_totals, ages, ask_kind,
                       group_chain=group_chain, ask_shape=ask_shape)
+    plan.ratio_dir = ratio_dir
     if ask_shape and not plan.unresolved and plan.pattern is None:
         _asked_shape(plan, index)
     if group_sum and ages:
@@ -1964,6 +1967,47 @@ def _comparison_of(plan: Plan, index: TableIndex, pair: list[dict[str, str]], re
     return asked_comparison(rest.replace("비율", " ")) if all(_in_percent(index, f) for f in pair) else (diff, ratio)
 
 
+def _counted(index: TableIndex, fixed: dict[str, str]) -> tuple[str | None, str] | None:
+    """T3-129: (unit, kind) of a cell (its codes) that measures a count (COUNT_KINDS), else None: the measure of its
+    item, else of the first category whose code has one measure with a kind (the category that holds the measure:
+    '혼인건수(건)' under one wrapping item)."""
+    names = [ITEM_AXIS, *(n for n in fixed if n != ITEM_AXIS)]
+    measure = next((m for n in names if n in fixed and (m := index.measure_of(n, fixed[n])) and m[1]), None)
+    return measure if measure is not None and measure[1] in COUNT_KINDS else None
+
+
+def _ratio_as_level(plan: Plan, index: TableIndex, pair: list[dict[str, str]], rest: str,
+                    reference: int | None) -> bool:
+    """T3-129 (plan.ratio_dir, PlanPolicy.ratio_dir "level"): "A 대비 B 비율" asks B as a percent of A (B / A * 100), not
+    a multiple: the reference A is read, rest (the squashed question without its labels) says 대비 and 비율 and no other
+    word of a ratio (몇 배, 배수, 나누다: ASKS_RATIO), of more / less or a difference (MULTI_DIFF) or of a change
+    (CHANGE_ASKED), and both cells are counts of one unit and one kind (_counted: "가구수 대비 인구 비율", 가구 and 명, is
+    read as before), none in % (two rates compared stay as T3-87 reads them)."""
+    if not plan.ratio_dir or reference is None or "대비" not in rest:
+        return False
+    words = [m.group(0) for m in ASKS_RATIO.finditer(rest)]
+    if not words or any(w != "비율" for w in words) or MULTI_DIFF.search(rest) or CHANGE_ASKED.search(rest):
+        return False
+    if any(_in_percent(index, f) for f in pair):
+        return False
+    measures = [_counted(index, f) for f in pair]
+    return None not in measures and len(set(measures)) == 1
+
+
+def asked_reference(question: str, index: TableIndex, plan: Plan) -> int | None:
+    """T3-129: which of the two targets a compare plan reads (its one category of two codes) `question` names as the
+    reference, read as _compare_shape reads it (roles.reference_index past the table's words and the forms the question
+    named them by); None for none, or a plan of no two targets. A rewrite's plan, read against the question asked."""
+    side = next((n for n, named in plan.codes.items() if len(named) == 2), None)
+    if plan.type != "compare" or side is None or plan.pairs or side not in index.axes:
+        return None
+    codes = plan.codes[side]
+    labels = [index.axes[side].labels.get(c, "") for c in codes]
+    parsed = parse(index, question)
+    said = [(*forms, *plan.said.get(c, ())) for c, forms in zip(codes, _said(parsed, side, codes))]
+    return reference_index(question, labels, [m.form for m in parsed.matches] + _table_words(index), said)
+
+
 def _compare_shape(plan: Plan, index: TableIndex, side: str, pair: list[dict[str, str]], refs: list[str],
                    note: str | None) -> Built:
     """The compare blocks of two cells (refs: the two codes of `side`, pair: their fixed codes) the question asks for:
@@ -1979,6 +2023,8 @@ def _compare_shape(plan: Plan, index: TableIndex, side: str, pair: list[dict[str
     in_percent = any((index.measure_of(ITEM_AXIS, f[ITEM_AXIS]) or (None,))[0] in ("%", "퍼센트")
                      for f in pair if ITEM_AXIS in f)
     if reference is not None and asks_level(parsed.rest) and (ratio or not in_percent):
+        return build.level(refs, reference, note)
+    if _ratio_as_level(plan, index, pair, parsed.rest, reference):  # T3-129: "A 대비 B 비율" of counts, B / A * 100
         return build.level(refs, reference, note)
     # loop 9: "서울은 부산보다 몇 퍼센트 많아": the difference as a percent of the reference (not of cells in %,
     # where a percent may be a difference in points)

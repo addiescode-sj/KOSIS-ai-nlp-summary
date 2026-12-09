@@ -45,7 +45,7 @@ MODELS = (
      {"question": _REQUIRED, "type": _REQUIRED, "codes": _REQUIRED, "periods": _REQUIRED, "over": None, "pick": None,
       "missing_years": [], "default_applied": {}, "unresolved": [], "pattern": None, "groups": [], "events": [],
       "pairs": [], "pair_reference": None, "candidates": [], "group": None, "said": {}, "dated": False,
-      "rank_totals": False, "ordinals": [], "ask_kind": False}, False),
+      "rank_totals": False, "ordinals": [], "ask_kind": False, "ratio_dir": False}, False),  # T3-129: Plan.ratio_dir
     (analyze_schemas, "TermSteps", "kosis_chat.compute.build",
      {"cells": _REQUIRED, "value": _REQUIRED, "total": None, "agg": None, "periods": ("", "")}, True),
     (analyze_schemas, "Built", "kosis_chat.compute.build",
