@@ -73,7 +73,9 @@ def _part_policy(policy: PlanPolicy) -> PlanPolicy:
     unresolved is still rewritten in the table's names."""
     rewrite = "on" if policy.table_rewrite == "always" else policy.table_rewrite  # parts: unresolved ones only
     # T3-117: no answer pick in a part (one value read; the whole answer's facts are numbered again)
-    return policy.model_copy(update={"plan_check": "off", "table_rewrite": rewrite, "answer_pick": "off"})
+    # T3-130: no rate gate in a part (a part reads a numerator or a denominator on purpose)
+    return policy.model_copy(update={"plan_check": "off", "table_rewrite": rewrite, "answer_pick": "off",
+                                     "rate_gate": "off"})
 
 
 def _whole_check(policy: PlanPolicy, model: ModelAccess, table: str):

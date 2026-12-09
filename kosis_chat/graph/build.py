@@ -43,6 +43,7 @@ from kosis_chat.compose.schemas import COMPOSE_MAX_ATTEMPTS
 from kosis_chat.compute.node import step_compute
 from kosis_chat.graph import adapters
 from kosis_chat.graph.adapters import StatContext
+from kosis_chat.graph.rate_gate import rate_gated
 from kosis_chat.judge.node import step_judge
 from kosis_chat.graph.legacy import step_fallback_chatbot  # legacy/fallback.py, through graph/legacy.py
 from kosis_chat.render.node import step_answer_final, step_render
@@ -98,7 +99,8 @@ def build_graph(resources: StatResources, node_overrides: Mapping[str, Callable[
     for name, make in _ADAPTERS.items():
         g.add_node(name, make(steps[name], resources))
     g.add_node("compose_done", adapters.compose_done_node(resources))
-    g.add_node("plan_check", adapters.plan_check_node(resources))  # T3-112
+    # T3-112; T3-130: the rate gate reads the answer plan_check settles (PlanPolicy.rate_gate, off: as before)
+    g.add_node("plan_check", rate_gated(adapters.plan_check_node(resources), resources))
 
     g.add_edge(START, "judge")
     g.add_conditional_edges("judge", _route, {"final": "answer_final", "plan": "plan_rules"})

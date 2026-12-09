@@ -385,7 +385,8 @@ def _rate_words(question: str, index: TableIndex, plan: Plan) -> list[str]:
     the table's, a category's, an item's), not a bound said with a number ("10% 이상")."""
     q = squash(question)
     covered = covered_spans(index, parse(index, question))
-    covered += [(m.start(), m.end()) for words in plan.said.values() for w in words for m in re.finditer(re.escape(w), q)]
+    said = getattr(plan, "said", None) or {}  # T3-130: a model's plan (the rate gate reads it) may hold none
+    covered += [(m.start(), m.end()) for words in said.values() for w in words for m in re.finditer(re.escape(w), q)]
     table = _table_words(index)
     out = []
     for m in SHARE_ASKED.finditer(question):

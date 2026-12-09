@@ -209,7 +209,19 @@ class PlanPolicy(BaseModel):
     check_asked (with plan_check not "off"): the checker first writes what the question asks (operations, the answer's
       shape, the whole of a share, the amounts needed) and code compares it with the blocks that make the answer
       (analyze/asked_match.py). "shadow": both are kept on the span, the verdict is the checker's. "on": an operation
-      the question asks for (and its words show) that the plan does not compute fails the check too."""
+      the question asks for (and its words show) that the plan does not compute fails the check too.
+
+    T3-130:
+    rate_gate: "on": a one-table answer to a question that asks a share or a rate (비율, 비중, 구성비, 퍼센트, %, not
+      inside a name the table gives, not said away as in "비율 말고"; confidence._rate_words) whose main facts give none
+      (no rate unit such as % or "... 당", no fact code computed by dividing by another fact or derived from a rate, no
+      ratio / index / average measure, no fact whose own name is a rate such as one ending in 율 / 률) is refused
+      (out_of_scope, analyze/rate_gate.py) once plan_check has settled the answer, its replan included
+      (graph/rate_gate.py; with plan_check "off" too). It passes when in doubt: a fact of an unknown unit, a count asked
+      as well ("수와 비중"), two counts or more of one measure split by one category the question named ("남녀 비율").
+      meta and the step span "rate_gate" keep "refused" / "passed". Not read: the parts of per_table / chain (they read a
+      numerator on purpose; _part_policy turns it off), the multi-table graph and the per_table whole answer. "off": as
+      before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -243,6 +255,7 @@ class PlanPolicy(BaseModel):
     check_fail: Literal["off", "shadow", "on"] = "off"  # T3-120 R1
     check_asked: Literal["off", "shadow", "on"] = "off"  # T3-120 R2/R7
     subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
+    rate_gate: Literal["off", "on"] = "off"  # T3-130
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -261,7 +274,7 @@ class PlanPolicy(BaseModel):
                 "unit_label": self.unit_label, "plan_check": self.plan_check,
                 "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
                 "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
-                "subtotal_fix": self.subtotal_fix}
+                "subtotal_fix": self.subtotal_fix, "rate_gate": self.rate_gate}
 
 
 @dataclass(frozen=True)
