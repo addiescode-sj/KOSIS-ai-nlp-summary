@@ -21,7 +21,7 @@ from typing import Any
 
 from kosis_chat.analyze import asked_match, conf_gate, confidence, pick, plan_check, plan_guard, table_rewrite, table_slots, write
 from kosis_chat.analyze.node import step_plan_pick, step_plan_write_llm
-from kosis_chat.analyze.rules import build_plan
+from kosis_chat.analyze.rules import asked_reference, build_plan
 from kosis_chat.analyze.schemas import (
     Confidence,
     PlanFillIn,
@@ -214,7 +214,8 @@ def _cond_filled(state: StatState, rules: PlanRulesOut, started: float, ctx: Sta
                    default_applied=state.verdict.default_applied, group_sum=policy.group_sum != "off",
                    group_chain=policy.group_sum == "chain", ask_shape=policy.ask_shape == "on", today=policy.today,
                    rank_totals=policy.rank_totals == "on", called=called_before(state.records),
-                   log=policy.fill_log == "on", ask_kind=policy.ask_kind != "off"), res, llm=ctx.planner, build=ctx.build)
+                   log=policy.fill_log == "on", ask_kind=policy.ask_kind != "off",
+                   ratio_dir=policy.ratio_dir == "level"), res, llm=ctx.planner, build=ctx.build)
     plan, built, done = out.plan, out.built, out.done
     log = policy.fill_log == "on"
     attributes = {"type": rule.type, "cond_fill": policy.cond_fill, **_pick_attributes(out.meta.get("pick", {}), log)}
@@ -323,7 +324,8 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                                                  group_chain=ctx.policy.group_sum == "chain",
                                                  ask_shape=ctx.policy.ask_shape == "on", today=ctx.policy.today,
                                                  rank_totals=ctx.policy.rank_totals == "on",
-                                                 ask_kind=ctx.policy.ask_kind != "off"), res, build=ctx.build)
+                                                 ask_kind=ctx.policy.ask_kind != "off",
+                                                 ratio_dir=ctx.policy.ratio_dir == "level"), res, build=ctx.build)
         if ctx.policy.json_plan == "first":  # T3-91: the rules' plan is kept beside the model's, never answered
             span = step_span("analyze.rules", started, type=rules.rule.type, rules_route=rules.route)
             return {"rule": rules.rule, "plan": rules.rule, "built": None, "step_route": "suspect", "records": [span],
@@ -380,9 +382,13 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
                         # T3-116: the sentence written with [오늘] (way "on") may read other periods when the question,
                         # its words said from today or the rules account for them; the slots were told no date: none
                         told = way != "slot"
-                        if lost := table_rewrite.lost(rule, again["plan"], settled=out.get("step_route") == "built",
-                                                       index=res.index, question=state.question if told else None,
-                                                       today=ctx.policy.today if told else None):
+                        lost = table_rewrite.lost(rule, again["plan"], settled=out.get("step_route") == "built",
+                                                  index=res.index, question=state.question if told else None,
+                                                  today=ctx.policy.today if told else None)
+                        # T3-129 (ratio_dir "level"): the reference cell the question's own plan compares against is kept
+                        if ctx.policy.ratio_dir == "level" and _reference_lost(state.question, out, again, res):
+                            lost = [*lost, "reference"]
+                        if lost:
                             meta["lost"] = lost  # the rewrite changed what the rules had read: not used
                             meta["route"] = "lost"
                     if meta["route"] == "built":
@@ -401,8 +407,30 @@ def plan_rules_node(step: Step, res: StatResources) -> Callable:
             meta.setdefault("used", False)
             tried[way] = meta
             _log_rewrite(records, at, ctx.policy, sentence, periods, meta)
-        return out | {"records": records, "rewrite": None, "meta": {**out.get("meta", {}), "rewrite": tried}}
+        kept = out | {"records": records, "rewrite": None, "meta": {**out.get("meta", {}), "rewrite": tried}}
+        if any("reference" in (m.get("lost") or ()) for m in tried.values()):
+            # T3-129: why the question as asked answers (its plan's reference), on its "analyze.rules" span
+            return _with_attributes(kept, {"rewrite.reference": "kept_original"})
+        return kept
     return plan_rules
+
+
+def _reference_lost(question: str, out: dict, again: dict, res: StatResources) -> bool:
+    """T3-129 (PlanPolicy.ratio_dir "level"): the rewrite's plan (again) loses the reference the question asked: the
+    question's own plan (out, built or not) compares against another cell or computes a level the rewrite's does not
+    (table_rewrite.reference_lost), or the question's own plan names no reference cell (it was not placed, or not as a
+    compare) while the question names one of the rewrite's two targets as the reference (rules.asked_reference) and the
+    rewrite's plan reads none (it would divide the larger by the smaller)."""
+    before, after = out.get("built"), again.get("built")
+    if table_rewrite.reference_lost(before, after):
+        return True
+    plan = again.get("plan")
+    if table_rewrite.reference_cell(before) is not None or after is None or after.reference is not None or plan is None:
+        return False
+    try:
+        return asked_reference(question, res.index, plan) is not None
+    except Exception:  # noqa: BLE001  a question the rules cannot read again loses nothing here
+        return False
 
 
 REWRITE_LOG_CHARS = 300  # T3-120 R0: the rewritten sentence kept on its call
@@ -552,9 +580,14 @@ def _checked(state: StatState, ctx: StatContext, res: StatResources, plan, built
         return None, {"status": "error", "error": type(exc).__name__}
     names = asked_match.table_names(res.index, res.table.meta.tbl_nm) if asked != "off" else []
     reply, meta = check_handling.combined(reply, meta, state.question, built.plan, computed.result.facts, asked, names)
+    reply, meta = check_handling.claims(  # T3-128: a cell refusal code confirms is checked first
+        reply, meta, computed, ctx.policy.check_claims, indexes=lambda: [res.index],
+        lacks=lambda r, m: check_handling.lacking(r, m, res.index, res.table.meta.tbl_nm))
     if call is not None:
         if "match" in meta:
             call = call.model_copy(update={"attributes": {**call.attributes, "check.match": str(meta["match"])[:300]}})
+        if "claim" in meta:
+            call = call.model_copy(update={"attributes": {**call.attributes, "check.claim": str(meta["claim"])[:200]}})
         records.append(call)
     return reply, meta
 
@@ -605,7 +638,7 @@ def plan_check_node(res: StatResources) -> Callable:
             reply, first = _checked(state, ctx, res, state.plan, state.built, state.computed,
                                     called_before(state.records), records)
             if mode == "shadow" or reply is None or reply.ok:
-                final = "unchecked" if reply is None else ("pass" if reply.ok else "failed")
+                final = "unchecked" if reply is None else (check_handling.passed(first) if reply.ok else "failed")
                 return done({"records": records, "meta": {"plan_check": first}, "step_route": "ok"}, final, first)
             hints = [*state.hints, *check_handling.hints(reply, first, policy.check_asked)]
             # a cell failure the comparison made (a measure the table holds, not read) is not a cell the table lacks
@@ -816,10 +849,13 @@ def chart_node(step: Step, res: StatResources) -> Callable:
 def render_node(step: Step, res: StatResources) -> Callable:
     def render(state: StatState) -> dict:
         chart = state.chart_out
-        stat = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
-                             verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
-                             caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res).stat
-        return {"stat": stat, "meta": {"chart": chart.kind if chart else None, "caveats": [c.kind for c in state.caveats_out]}}
+        out = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
+                            verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
+                            caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res)
+        meta = {"chart": chart.kind if chart else None, "caveats": [c.kind for c in out.stat.caveats]}
+        if out.dropped:  # T3-127: caveats the contract would refuse, left out instead of failing the answer
+            meta["caveats_dropped"] = out.dropped
+        return {"stat": out.stat, "meta": meta}
     return render
 
 

@@ -32,6 +32,8 @@ from kosis_chat.llm.model import STATUS_OK
 from kosis_chat.schemas.resources import LLMKeyMissing
 from kosis_chat.schemas.state import LLMCall
 
+from kosis_ai.schemas import SelectStep  # isort: skip
+
 PROMPT_FILE = "analyze-rewrite-v1.md"
 VERSION = prompts.version(PROMPT_FILE)
 SYSTEM_PROMPT = prompts.load(PROMPT_FILE)
@@ -161,6 +163,33 @@ def lost(before, after, *, settled: bool = False, index=None, question: str | No
     return out
 
 
+def reference_cell(built) -> tuple[str, ...] | None:
+    """T3-129: the cells of the compared target a built compare reads as its reference (Built.reference: 0 or 1 into its
+    two selects "x" and "y"), None when it names none. Cells (source_ref) are the table's, whatever words read them."""
+    at = getattr(built, "reference", None)
+    if at not in (0, 1):
+        return None
+    cells = {s.id: tuple(s.cells) for s in built.plan.steps if isinstance(s, SelectStep)}
+    pair = (cells.get("x"), cells.get("y"))
+    return pair[at] if all(pair) else None
+
+
+def _fns(built) -> set[str]:
+    return {s.fn for s in built.plan.steps if getattr(s, "op", None) == "combine"} if built is not None else set()
+
+
+def reference_lost(before, after) -> bool:
+    """T3-129 (PlanPolicy.ratio_dir "level"): the question's own plan (before, a Built or None) compares against a
+    reference and the rewrite's plan (after) reads none or another one: a rewrite that put the names in quotes with
+    their units ("'A(건)'과 'B(건)'의 비율", "'A(건)' 대비") loses which value divides, whatever words it kept. And a
+    level the question's plan computes (fn index, a percent of the reference) that the rewrite's plan does not: one
+    question is not answered in % or in 배 by the words of its rewrite."""
+    ref = reference_cell(before)
+    if ref is not None and reference_cell(after) != ref:
+        return True
+    return "index" in _fns(before) and "index" not in _fns(after)
+
+
 def user_message(question: str, index: TableIndex, name: str, today: date | None = None) -> str:
     """The table's names, [오늘] (T3-116: "정해지지 않음" without a date) and the question."""
     said = today.isoformat() if today is not None else "정해지지 않음"
@@ -188,4 +217,4 @@ def ask(question: str, index: TableIndex, name: str, llm: ModelAccess, *, called
 
 
 __all__ = ["MAX_TOKENS", "PROMPT_FILE", "SPAN", "SYSTEM_PROMPT", "VERSION", "RewriteReply", "ask", "check", "menu",
-           "today_words", "user_message"]
+           "reference_cell", "reference_lost", "today_words", "user_message"]

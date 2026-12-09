@@ -69,6 +69,7 @@ class Plan(BoundaryModel):
     # T3-87 (PlanPolicy.ask_kind): the ordinals of the question that are a part of a category's name ('1순위'), no ranking
     ordinals: SkipValidation[list[str]] = Field(default_factory=list)
     ask_kind: bool = False  # T3-87 (PlanPolicy.ask_kind: not "off"): build_plan reads 비율 of cells in % as their name
+    ratio_dir: bool = False  # T3-129 (PlanPolicy.ratio_dir "level"): build_plan reads "A 대비 B 비율" of counts as B / A * 100
 
 
 # ---------------------------------------------------------------- compute/build.py
@@ -127,6 +128,7 @@ class PlanRulesIn(BoundaryModel):
     today: SkipValidation[date | None] = None  # T3-82 (PlanPolicy.today)
     rank_totals: bool = False  # T3-84 (PlanPolicy.rank_totals)
     ask_kind: bool = False  # T3-87 (PlanPolicy.ask_kind: not "off")
+    ratio_dir: bool = False  # T3-129 (PlanPolicy.ratio_dir "level")
 
 
 class PlanRulesOut(BoundaryModel):
@@ -163,6 +165,7 @@ class PlanPickIn(BoundaryModel):
     called: bool = False
     log: bool = False
     ask_kind: bool = False  # T3-87 (PlanPolicy.ask_kind: not "off")
+    ratio_dir: bool = False  # T3-129 (PlanPolicy.ratio_dir "level")
 
 
 class PlanPickOut(BoundaryModel):

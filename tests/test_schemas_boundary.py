@@ -45,7 +45,7 @@ MODELS = (
      {"question": _REQUIRED, "type": _REQUIRED, "codes": _REQUIRED, "periods": _REQUIRED, "over": None, "pick": None,
       "missing_years": [], "default_applied": {}, "unresolved": [], "pattern": None, "groups": [], "events": [],
       "pairs": [], "pair_reference": None, "candidates": [], "group": None, "said": {}, "dated": False,
-      "rank_totals": False, "ordinals": [], "ask_kind": False}, False),
+      "rank_totals": False, "ordinals": [], "ask_kind": False, "ratio_dir": False}, False),  # T3-129: Plan.ratio_dir
     (analyze_schemas, "TermSteps", "kosis_chat.compute.build",
      {"cells": _REQUIRED, "value": _REQUIRED, "total": None, "agg": None, "periods": ("", "")}, True),
     (analyze_schemas, "Built", "kosis_chat.compute.build",
@@ -55,7 +55,7 @@ MODELS = (
     (compute_schemas, "TermResult", "kosis_chat.compute.engine",
      {"cell_ids": _REQUIRED, "value_id": _REQUIRED, "periods": _REQUIRED, "digits": _REQUIRED, "agg": None}, True),
     (compute_schemas, "Computed", "kosis_chat.compute.engine",
-     {"result": _REQUIRED, "main": _REQUIRED, "note": None, "picked": {}, "ranking": [], "series": [], "pattern": None,
+     {"result": _REQUIRED, "main": _REQUIRED, "note": None, "picked": {}, "ranking": [], "ranks": [], "series": [], "pattern": None,
       "terms": [], "plan": None, "cautions": []}, True),
     (compute_schemas, "Alternatives", "kosis_chat.compute.context",
      {"axis": _REQUIRED, "chosen": _REQUIRED, "refs": _REQUIRED}, True),

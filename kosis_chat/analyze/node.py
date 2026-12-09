@@ -49,7 +49,7 @@ def step_plan_rules(inp: PlanRulesIn, res: StatResources, *, build=build_plan) -
     """
     rule = rule_plan(inp.question, res.index, inp.default_applied, group_sum=inp.group_sum, today=inp.today,
                      rank_totals=inp.rank_totals, ask_kind=inp.ask_kind, group_chain=inp.group_chain,
-                     ask_shape=inp.ask_shape)
+                     ask_shape=inp.ask_shape, ratio_dir=inp.ratio_dir)
     try:
         return PlanRulesOut(rule=rule, built=build(rule, res.index, res.table), route="built")
     except Unresolved as exc:
@@ -102,7 +102,7 @@ def _picked_plan(done: pick.PickOut, inp: PlanPickIn, res: StatResources, meta: 
                     continue
                 again = rule_plan(done.sentence, res.index, inp.default_applied, group_sum=inp.group_sum, today=inp.today,
                                   rank_totals=inp.rank_totals, ask_kind=inp.ask_kind, group_chain=inp.group_chain,
-                                  ask_shape=inp.ask_shape)
+                                  ask_shape=inp.ask_shape, ratio_dir=inp.ratio_dir)
                 if (plan := pick.reread(done, again)) is None:
                     continue
                 # build_plan reads words of Plan.question (a share, a month, an amount, a decline): the ones asked, not a label's

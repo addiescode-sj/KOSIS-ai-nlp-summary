@@ -1,0 +1,14 @@
+{
+  "note": "T3-129 재생 사례: 12/9 QA 4턴(요청 9e8aeb27, 7795908d, 55dd5307, ddfffa45). question = 실전 1이 받은 질문(이월 턴은 input_question), rewrite = 로그의 llm_rewrite 문장, expected = 이혼÷혼인×100(%)",
+  "rules": {"ask_shape": true, "group_sum": true, "group_chain": true, "rank_totals": true},
+  "cases": [
+    {"id": "9e8aeb27", "table": "101_DT_1B8000F", "question": "2022년 혼인 건수 대비 이혼 건수 비율은?",
+     "rewrite": "2022년 '혼인건수(건)'과 '이혼건수(건)'의 비율", "expected": 48.64},
+    {"id": "7795908d", "table": "101_DT_1B8000H", "question": "2023년 서울 혼인 건수 대비 이혼 건수 비율은?",
+     "rewrite": "2023년 '서울특별시'의 '혼인건수 (건)'과 '이혼건수 (건)'의 비율", "expected": 34.13},
+    {"id": "55dd5307", "table": "101_DT_1B8000H", "question": "2023년 부산 혼인 건수 대비 이혼 건수 비율은?",
+     "rewrite": "2023년 '부산광역시'의 '혼인건수 (건)'과 '이혼건수 (건)'의 비율", "expected": 52.92},
+    {"id": "ddfffa45", "table": "101_DT_1B8000H", "question": "2023년 경기도 혼인 건수 대비 이혼 건수 비율은?",
+     "rewrite": "2023년 '경기도'의 '혼인건수 (건)'과 '이혼건수 (건)'의 비율", "expected": 45.80}
+  ]
+}
