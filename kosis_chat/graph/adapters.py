@@ -821,10 +821,13 @@ def chart_node(step: Step, res: StatResources) -> Callable:
 def render_node(step: Step, res: StatResources) -> Callable:
     def render(state: StatState) -> dict:
         chart = state.chart_out
-        stat = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
-                             verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
-                             caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res).stat
-        return {"stat": stat, "meta": {"chart": chart.kind if chart else None, "caveats": [c.kind for c in state.caveats_out]}}
+        out = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
+                            verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
+                            caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res)
+        meta = {"chart": chart.kind if chart else None, "caveats": [c.kind for c in out.stat.caveats]}
+        if out.dropped:  # T3-127: caveats the contract would refuse, left out instead of failing the answer
+            meta["caveats_dropped"] = out.dropped
+        return {"stat": out.stat, "meta": meta}
     return render
 
 

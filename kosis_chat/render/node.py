@@ -5,6 +5,8 @@ Pure steps: (RenderIn | AnswerFinalIn, StatResources) -> RenderOut. StatPipeline
 
 from __future__ import annotations
 
+import logging
+
 from kosis_chat.judge.question import CAUSAL_WORDS
 from kosis_chat.judge.texts import REFUSAL_MESSAGES
 from kosis_chat.render.schemas import AnswerFinalIn, RenderIn, RenderOut
@@ -13,7 +15,10 @@ from kosis_chat.render.table import table_part
 from kosis_chat.render.text import final_text, render_parts
 from kosis_chat.schemas.resources import StatResources
 
-from kosis_ai.schemas import ClarifyChoice, Refusal, StatAnswer, StatQuery  # isort: skip
+from kosis_ai.schemas import Caveat, ClarifyChoice, Refusal, StatAnswer, StatQuery, StatResult  # isort: skip
+from kosis_ai.schemas import _caveat_numbers  # isort: skip  # T3-127: the contract's own caveat check
+
+log = logging.getLogger(__name__)
 
 
 def causal_note(question: str) -> str | None:
@@ -31,14 +36,32 @@ def step_render(inp: RenderIn, res: StatResources) -> RenderOut:
     """
     body = render_parts(inp.parts, inp.computed.result)
     table = table_part(inp.computed)
+    caveats, dropped = fitting_caveats(inp.caveats, inp.computed.result)
+    shown = [t for t in inp.shown if t not in dropped]
     stat = StatAnswer(
         outcome="answered", query=inp.query, result=inp.computed.result, parts=inp.parts,
-        text=final_text(body, inp.source, inp.default_applied, [*inp.shown, causal_note(inp.question)]),
+        text=final_text(body, inp.source, inp.default_applied, [*shown, causal_note(inp.question)]),
         default_applied=inp.default_applied, source=inp.source,
         numbers_origin="code", numbers_verified=inp.verified, defaults_verified=True,  # rule_plan computed with them
-        caveats=inp.caveats, context_fact_ids=inp.context_ids, table=table,
+        caveats=caveats, context_fact_ids=inp.context_ids, table=table,
     )
-    return RenderOut(stat=stat)
+    return RenderOut(stat=stat, dropped=dropped)
+
+
+def fitting_caveats(caveats: list[Caveat], result: StatResult) -> tuple[list[Caveat], list[str]]:
+    """T3-127: (the caveats StatAnswer accepts, the texts of those it would refuse). A caveat naming a number that is
+    not a period or a label, or a fact the answer lacks, would fail the whole answer at render; it is left out and
+    recorded instead (render node meta "caveats_dropped", a log warning)."""
+    ids = {f.id for f in result.facts}
+    kept, dropped = [], []
+    for c in caveats:
+        if _caveat_numbers(c.text, result) or any(i not in ids for i in c.fact_ids):
+            dropped.append(c.text)
+        else:
+            kept.append(c)
+    if dropped:
+        log.warning("render: caveats left out (they would fail StatAnswer): %s", dropped)
+    return kept, dropped
 
 
 def step_answer_final(inp: AnswerFinalIn, res: StatResources) -> RenderOut:

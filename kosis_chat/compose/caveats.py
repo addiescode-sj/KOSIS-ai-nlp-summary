@@ -7,6 +7,8 @@ alternatives shown beside the answer (compute/context.py). A caveat's text names
 
 from __future__ import annotations
 
+import re
+
 from kosis_chat.shared import cautions  # isort: skip  # first, as answer.render was: shared puts src/ on the path
 from kosis_chat.shared.labels import fact_label  # isort: skip
 from kosis_chat.shared.numbers import SYMBOL_MEANING  # isort: skip
@@ -21,6 +23,20 @@ from kosis_ai.schemas import Caveat  # isort: skip
 # The caution strings are parsed in kosis_chat/shared/cautions.py (T1-28 S2b); the old names are the same objects.
 _EVENT_MODEL = cautions.EVENT_MODEL
 _PREFIX = cautions.PREFIX
+
+
+_PAREN = re.compile(r"\s*\([^)]*\)")
+_DIGIT = re.compile(r"\d")
+
+
+def _axis_said(axis: str) -> str:
+    """T3-127: a category name as a caveat says it. A caveat names no number but a period, so a name with a digit
+    loses its parentheses ('모의 연령(5세계급)별' -> '모의 연령별'); one with a digit left is said as '분류', as
+    analyze/confidence.doubt_texts does ('5세별', '1인가구사유별')."""
+    if not _DIGIT.search(axis):
+        return axis
+    bare = _PAREN.sub("", axis).strip()
+    return bare if bare and not _DIGIT.search(bare) else "분류"
 
 
 def _when(year: str, month: str | None) -> str:
@@ -42,7 +58,7 @@ def _from_caution(text: str) -> Caveat | None:
         return Caveat(kind="missing_years", text="요청한 최근 시점 가운데 일부만 숫자가 있습니다.")
     if kind == "default_applied":
         axis, label = cautions.parse_default_applied(detail)
-        return Caveat(kind="default_applied", text=f"질문에 없는 {axis}은(는) '{label}' 기준입니다.")
+        return Caveat(kind="default_applied", text=f"질문에 없는 {_axis_said(axis)}은(는) '{label}' 기준입니다.")
     if kind == "simple_average":
         return Caveat(kind="simple_average", text=detail)
     return None
@@ -88,6 +104,6 @@ def caveats_of(computed: Computed, table: TableInput | RefReader, alternatives: 
         if ids:
             chosen = alt.chosen.split("(")[0].strip()
             out.append(Caveat(kind="alternative", fact_ids=ids,
-                              text=f"{alt.axis}은(는) 질문에 없어 '{chosen}' 기준으로 답했습니다. 다른 가정의 값도 함께 보여 줍니다."))
+                              text=f"{_axis_said(alt.axis)}은(는) 질문에 없어 '{chosen}' 기준으로 답했습니다. 다른 가정의 값도 함께 보여 줍니다."))
     seen: set[tuple[str, str]] = set()
     return [c for c in out if (c.kind, c.text) not in seen and not seen.add((c.kind, c.text))]
