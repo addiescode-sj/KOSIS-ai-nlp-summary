@@ -55,7 +55,7 @@ MODELS = (
     (compute_schemas, "TermResult", "kosis_chat.compute.engine",
      {"cell_ids": _REQUIRED, "value_id": _REQUIRED, "periods": _REQUIRED, "digits": _REQUIRED, "agg": None}, True),
     (compute_schemas, "Computed", "kosis_chat.compute.engine",
-     {"result": _REQUIRED, "main": _REQUIRED, "note": None, "picked": {}, "ranking": [], "series": [], "pattern": None,
+     {"result": _REQUIRED, "main": _REQUIRED, "note": None, "picked": {}, "ranking": [], "ranks": [], "series": [], "pattern": None,
       "terms": [], "plan": None, "cautions": []}, True),
     (compute_schemas, "Alternatives", "kosis_chat.compute.context",
      {"axis": _REQUIRED, "chosen": _REQUIRED, "refs": _REQUIRED}, True),
