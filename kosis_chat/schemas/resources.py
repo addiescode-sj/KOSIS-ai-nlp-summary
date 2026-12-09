@@ -215,7 +215,16 @@ class PlanPolicy(BaseModel):
       is settled by code against the computed ranking (analyze/check_claims.py, Computed.ranks): when every claim is
       contradicted by the values the check passes (check.final "pass:claim_refuted"); a claim that agrees, or that
       code cannot settle, leaves the failure as before (recorded as check.claim). Never with a failure the comparison
-      of check_asked made. "off": as before."""
+      of check_asked made. "off": as before.
+
+    T3-129 ("off" is the behaviour before it):
+    ratio_dir: "level": "A 대비 B 비율" of two counts is B as a percent of A (B / A * 100, %), not a multiple: the rules read
+      the reference (A) and the question (its labels aside) says 대비, asks 비율 and no other ratio word (몇 배, 배수,
+      나누다), no word of more / less or of a difference (MULTI_DIFF) and no change, and neither cell is in % while both
+      are counts (COUNT_KINDS); then the loop 8 level blocks (build.level) are built (analyze/rules.py _ratio_as_level).
+      A reference that is a place ("서울 대비 부산 인구 비율") is read the same way, as a percent. And a table rewrite
+      (table_rewrite) whose plan no longer has the reference cell the question's own plan had (none, or another) is
+      not used (table_rewrite.reference_lost: lost "reference"); the question as asked goes the route of before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -250,6 +259,7 @@ class PlanPolicy(BaseModel):
     check_asked: Literal["off", "shadow", "on"] = "off"  # T3-120 R2/R7
     subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
     check_claims: Literal["off", "on"] = "off"  # T3-128
+    ratio_dir: Literal["off", "level"] = "off"  # T3-129
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -268,7 +278,8 @@ class PlanPolicy(BaseModel):
                 "unit_label": self.unit_label, "plan_check": self.plan_check,
                 "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
                 "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
-                "subtotal_fix": self.subtotal_fix, "check_claims": self.check_claims}
+                "subtotal_fix": self.subtotal_fix, "check_claims": self.check_claims,
+                "ratio_dir": self.ratio_dir}
 
 
 @dataclass(frozen=True)
