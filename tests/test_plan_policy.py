@@ -82,7 +82,7 @@ def test_the_record_holds_every_switch():
         "table_rewrite": "off", "region_short": "off", "period_cap": "off", "rank_n": "off", "unit_label": "off",
         "plan_check": "off", "answer_pick": "off",
         "check_log": "off", "year_wide": "off", "proj_note": "off", "check_fail": "off", "check_asked": "off",
-        "subtotal_fix": "off", "ratio_dir": "off"}
+        "subtotal_fix": "off", "check_claims": "off", "ratio_dir": "off"}
     assert set(PlanPolicy.model_fields) == set(PlanPolicy().record())
 
 

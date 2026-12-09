@@ -9,11 +9,14 @@
   않았습니다.", as its T3-109 S2 refusals, so it ends the turn there without searching again).
 - R0 (PlanPolicy.check_log): attributes(): the step span "plan_check.result". check.final is kept whenever check_fail is not
   "off" (the main repo reads it), the rest only with check_log "on".
+- T3-128 (PlanPolicy.check_claims): claims(): a failed check whose reason claims a place or an order among the answer's
+  ranked candidates is settled by code against the ranking (analyze/check_claims.py); refuted, it passes (check.final
+  "pass:claim_refuted", passed()).
 """
 
 from __future__ import annotations
 
-from kosis_chat.analyze import asked_match, plan_check
+from kosis_chat.analyze import asked_match, check_claims, plan_check
 
 from kosis_ai.schemas import Refusal  # isort: skip
 
@@ -52,6 +55,46 @@ def combined(reply, meta: dict, question: str, plan, facts, mode: str, names=())
         reply = plan_check.CheckReply(ok=False, kind=kind, reason=asked_match.reason(found))
         meta = meta | {"ok": False, "kind": kind, "reason": reply.reason, "by": "match"}
     return reply, meta
+
+
+def claims(reply, meta: dict, computed, mode: str, indexes=(), lacks=None):
+    """T3-128: (the verdict, meta) once the claims of a failed check's reason are compared with the computed ranking.
+    mode: PlanPolicy.check_claims. Only a failure the checker made (not the comparison's, by "match"), of a kind about
+    the values read (check_claims.KINDS), with nothing the comparison found missing, no name code confirms the table
+    lacks (lacks(reply, meta): the node's own lacking(), checked first so that a cell refusal stays one), and an
+    answer with exactly one ranking. indexes: the tables' indexes, or a function giving them (a name that is a total or holds others is never
+    settled). A refuted claim passes the check (meta by "claim", the checker's kind and reason kept as failed_kind /
+    failed_reason); any other verdict leaves it failed and is recorded (meta "claim")."""
+    if mode != "on" or reply is None or reply.ok or reply.kind not in check_claims.KINDS or meta.get("by") == "match":
+        return reply, meta
+    found = meta.get("match") or {}
+    if isinstance(found, dict) and (found.get("missing") or found.get("metrics_missing")):
+        return reply, meta
+    try:
+        if lacks is not None and lacks(reply, meta):
+            return reply, meta
+    except Exception:  # noqa: BLE001  not confirmed either way: left as it was
+        return reply, meta
+    ranks = [r for r in (getattr(computed, "ranks", None) or []) if len(r) >= 2]
+    if len(ranks) != 1:
+        return reply, meta | {"claim": {"verdict": check_claims.NONE, "claims": 0, "why": f"ranks:{len(ranks)}"}}
+    try:
+        indexes = indexes() if callable(indexes) else indexes  # read only once the switch is on
+        upper = frozenset().union(*(check_claims.uppers(index, ranks[0]) for index in indexes))
+        verdict = check_claims.judge(reply.reason, ranks[0], upper)
+    except Exception as exc:  # noqa: BLE001  a judgement that fails changes nothing
+        return reply, meta | {"claim": {"verdict": "error", "why": type(exc).__name__}}
+    meta = meta | {"claim": verdict.record()}
+    if verdict.verdict != check_claims.REFUTED:
+        return reply, meta
+    passed_reply = plan_check.CheckReply(ok=True, kind=None, reason="")
+    return passed_reply, meta | {"ok": True, "kind": None, "reason": "", "by": "claim", "failed_kind": reply.kind,
+                                 "failed_reason": reply.reason[:300]}
+
+
+def passed(meta: dict) -> str:
+    """check.final of a check that passed: "pass:claim_refuted" when code refuted the failure's claim (T3-128)."""
+    return "pass:claim_refuted" if meta.get("by") == "claim" else "pass"
 
 
 def hints(reply, meta: dict, mode: str = "off") -> list[str]:
@@ -111,7 +154,7 @@ def refusable(again: dict) -> bool:
 
 def attributes(policy, *, final: str, first: dict | None = None, again: dict | None = None) -> dict:
     """The step span's attributes: check.final always (it is made only when check_log is "on" or check_fail is not
-    "off"); the rest with check_log "on". final: pass | failed (plan_check "shadow") | unchecked | adopted | kept_doubt |
+    "off"); the rest with check_log "on". final: pass | pass:claim_refuted (T3-128) | failed (plan_check "shadow") | unchecked | adopted | kept_doubt |
     refused:<kind> | would_refuse:<kind> (check_fail "shadow") | refused:calculation (the T3-112 replan of a rules'
     plan the calculation refused, as before). <kind>: a check kind, or cell_lacking (a cell code confirmed lacking)."""
     out: dict = {"check.final": final}
@@ -120,6 +163,11 @@ def attributes(policy, *, final: str, first: dict | None = None, again: dict | N
     first, again = first or {}, again or {}
     if "match" in first:
         out["check.match"] = str(first["match"])[:300]
+    if "claim" in first:  # T3-128
+        out["check.claim"] = str(first["claim"])[:200]
+    second = (again or {}).get("check") or {}
+    if isinstance(second, dict) and "claim" in second:  # T3-128: the check of the model's own plan
+        out["check.claim_again"] = str(second["claim"])[:200]
     if again:
         out["replan.route"] = str(again.get("replan", ""))
         out["replan.adopted"] = final == "adopted"
@@ -148,5 +196,5 @@ def wanted(policy) -> bool:
     return policy.check_log == "on" or policy.check_fail != "off"
 
 
-__all__ = ["CALC_MESSAGE", "CELL_MESSAGE", "PERIOD_MESSAGE", "READ_MESSAGE", "REFUSED_KINDS", "SPAN", "attributes", "combined",
-           "handling", "hints", "lacking", "model_failed", "refusable", "refusal", "wanted"]
+__all__ = ["CALC_MESSAGE", "CELL_MESSAGE", "PERIOD_MESSAGE", "READ_MESSAGE", "REFUSED_KINDS", "SPAN", "attributes", "claims",
+           "combined", "handling", "hints", "lacking", "model_failed", "passed", "refusable", "refusal", "wanted"]

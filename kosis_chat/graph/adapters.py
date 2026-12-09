@@ -580,9 +580,14 @@ def _checked(state: StatState, ctx: StatContext, res: StatResources, plan, built
         return None, {"status": "error", "error": type(exc).__name__}
     names = asked_match.table_names(res.index, res.table.meta.tbl_nm) if asked != "off" else []
     reply, meta = check_handling.combined(reply, meta, state.question, built.plan, computed.result.facts, asked, names)
+    reply, meta = check_handling.claims(  # T3-128: a cell refusal code confirms is checked first
+        reply, meta, computed, ctx.policy.check_claims, indexes=lambda: [res.index],
+        lacks=lambda r, m: check_handling.lacking(r, m, res.index, res.table.meta.tbl_nm))
     if call is not None:
         if "match" in meta:
             call = call.model_copy(update={"attributes": {**call.attributes, "check.match": str(meta["match"])[:300]}})
+        if "claim" in meta:
+            call = call.model_copy(update={"attributes": {**call.attributes, "check.claim": str(meta["claim"])[:200]}})
         records.append(call)
     return reply, meta
 
@@ -633,7 +638,7 @@ def plan_check_node(res: StatResources) -> Callable:
             reply, first = _checked(state, ctx, res, state.plan, state.built, state.computed,
                                     called_before(state.records), records)
             if mode == "shadow" or reply is None or reply.ok:
-                final = "unchecked" if reply is None else ("pass" if reply.ok else "failed")
+                final = "unchecked" if reply is None else (check_handling.passed(first) if reply.ok else "failed")
                 return done({"records": records, "meta": {"plan_check": first}, "step_route": "ok"}, final, first)
             hints = [*state.hints, *check_handling.hints(reply, first, policy.check_asked)]
             # a cell failure the comparison made (a measure the table holds, not read) is not a cell the table lacks
@@ -844,10 +849,13 @@ def chart_node(step: Step, res: StatResources) -> Callable:
 def render_node(step: Step, res: StatResources) -> Callable:
     def render(state: StatState) -> dict:
         chart = state.chart_out
-        stat = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
-                             verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
-                             caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res).stat
-        return {"stat": stat, "meta": {"chart": chart.kind if chart else None, "caveats": [c.kind for c in state.caveats_out]}}
+        out = step(RenderIn(question=state.question, query=state.query, computed=state.computed, parts=state.parts,
+                            verified=state.verified, source=state.source, default_applied=state.verdict.default_applied,
+                            caveats=state.caveats_out, shown=state.shown, context_ids=state.context_ids), res)
+        meta = {"chart": chart.kind if chart else None, "caveats": [c.kind for c in out.stat.caveats]}
+        if out.dropped:  # T3-127: caveats the contract would refuse, left out instead of failing the answer
+            meta["caveats_dropped"] = out.dropped
+        return {"stat": out.stat, "meta": meta}
     return render
 
 

@@ -43,6 +43,9 @@ class Computed(BoundaryModel):
     picked: SkipValidation[dict[str, str]] = Field(default_factory=dict)
     # extreme: every ranked candidate for the chart, best first: {"dims", "period", "value", "unit"} (facts keep two)
     ranking: SkipValidation[list[dict]] = Field(default_factory=list)
+    # T3-128: every ranking the plan made (any pattern, the model's plans too), each as `ranking`: the answer checker's
+    # claims about places are settled against it (graph/check_handling.claims). Charts and templates do not read it
+    ranks: SkipValidation[list[list[dict]]] = Field(default_factory=list)
     # value: the same cell in every period, for the chart: {"period", "value"} in period order (facts keep one)
     series: SkipValidation[list[dict]] = Field(default_factory=list)
     pattern: Pattern | None = None  # the shape the rules built (build.py): templates and charts choose by it

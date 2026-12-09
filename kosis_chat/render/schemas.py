@@ -48,6 +48,8 @@ class AnswerFinalIn(BoundaryModel):
 
 
 class RenderOut(BoundaryModel):
-    """The finished answer (StatAnswer, its text included)."""
+    """The finished answer (StatAnswer, its text included). dropped (T3-127): texts of caveats left out because the
+    StatAnswer contract would refuse them (step_render only)."""
 
     stat: SkipValidation[StatAnswer]
+    dropped: list[str] = Field(default_factory=list)
