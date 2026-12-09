@@ -179,7 +179,7 @@ def compute(table: TableInput, built: Built, lookup: EventLookup | None = None,
 
     lookup answers an event the calendar does not have (a plan the model wrote may name one). tables (T1-30): every
     table of the question by tbl_id, table among them (a select without `table` reads table)."""
-    from kosis_chat.compute.plan_engine import run_plan
+    from kosis_chat.compute.plan_engine import Ranking, run_plan
 
     run = run_plan(table, built.plan, lookup, tables)
     by_id = {f.id: f for f in run.facts}
@@ -191,6 +191,7 @@ def compute(table: TableInput, built: Built, lookup: EventLookup | None = None,
     if built.pattern == "extreme":
         ranked = run.results["k"]
         extra.update(picked=ranked.picked, ranking=ranked.ranking)
+    extra["ranks"] = [r.ranking for r in run.results.values() if isinstance(r, Ranking)]  # T3-128
     if built.terms:
         terms = []
         for t in built.terms:

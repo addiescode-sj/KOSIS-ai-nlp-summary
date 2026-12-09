@@ -194,16 +194,22 @@ def plan_check_node(res: MultiResources) -> Callable:
                      if asked != "off" else [])
             reply, meta = check_handling.combined(reply, meta, state.question, built.plan, computed.result.facts, asked,
                                                   names)
+            reply, meta = check_handling.claims(  # T3-128: a cell no table holds is checked first
+                reply, meta, computed, policy.check_claims, indexes=lambda: [r.index for r in res.tables],
+                lacks=lambda r, m: _lacking(r, m, res))
             if call is not None:
                 if "match" in meta:
                     call = call.model_copy(update={"attributes": {**call.attributes,
                                                                   "check.match": str(meta["match"])[:300]}})
+                if "claim" in meta:
+                    call = call.model_copy(update={"attributes": {**call.attributes,
+                                                                  "check.claim": str(meta["claim"])[:200]}})
                 records.append(call)
             return reply, meta
 
         reply, first = checked(state.plan.type, state.built, state.computed, called_before(state.records))
         if mode == "shadow" or reply is None or reply.ok:
-            final = "unchecked" if reply is None else ("pass" if reply.ok else "failed")
+            final = "unchecked" if reply is None else (check_handling.passed(first) if reply.ok else "failed")
             return done({"records": records, "meta": {"plan_check": first}, "step_route": "ok"}, final, first)
         index = res.tables[0].index if handle != "off" else None  # the first table's periods (a refusal)
         route = state.meta.get("route") or "llm_plan_multi"

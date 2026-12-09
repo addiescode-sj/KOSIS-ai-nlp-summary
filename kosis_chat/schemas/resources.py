@@ -209,7 +209,13 @@ class PlanPolicy(BaseModel):
     check_asked (with plan_check not "off"): the checker first writes what the question asks (operations, the answer's
       shape, the whole of a share, the amounts needed) and code compares it with the blocks that make the answer
       (analyze/asked_match.py). "shadow": both are kept on the span, the verdict is the checker's. "on": an operation
-      the question asks for (and its words show) that the plan does not compute fails the check too."""
+      the question asks for (and its words show) that the plan does not compute fails the check too.
+    check_claims (T3-128, with plan_check not "off"): "on": a failed check of kind cell, formula or other whose reason
+      claims a place or an order among the answer's ranked candidates ("the third is B, not A", "A is more than B")
+      is settled by code against the computed ranking (analyze/check_claims.py, Computed.ranks): when every claim is
+      contradicted by the values the check passes (check.final "pass:claim_refuted"); a claim that agrees, or that
+      code cannot settle, leaves the failure as before (recorded as check.claim). Never with a failure the comparison
+      of check_asked made. "off": as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -243,6 +249,7 @@ class PlanPolicy(BaseModel):
     check_fail: Literal["off", "shadow", "on"] = "off"  # T3-120 R1
     check_asked: Literal["off", "shadow", "on"] = "off"  # T3-120 R2/R7
     subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
+    check_claims: Literal["off", "on"] = "off"  # T3-128
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -261,7 +268,7 @@ class PlanPolicy(BaseModel):
                 "unit_label": self.unit_label, "plan_check": self.plan_check,
                 "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
                 "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
-                "subtotal_fix": self.subtotal_fix}
+                "subtotal_fix": self.subtotal_fix, "check_claims": self.check_claims}
 
 
 @dataclass(frozen=True)
