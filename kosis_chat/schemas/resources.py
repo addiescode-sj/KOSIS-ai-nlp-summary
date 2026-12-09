@@ -224,7 +224,19 @@ class PlanPolicy(BaseModel):
       are counts (COUNT_KINDS); then the loop 8 level blocks (build.level) are built (analyze/rules.py _ratio_as_level).
       A reference that is a place ("서울 대비 부산 인구 비율") is read the same way, as a percent. And a table rewrite
       (table_rewrite) whose plan no longer has the reference cell the question's own plan had (none, or another) is
-      not used (table_rewrite.reference_lost: lost "reference"); the question as asked goes the route of before."""
+      not used (table_rewrite.reference_lost: lost "reference"); the question as asked goes the route of before.
+
+    T3-130:
+    rate_gate: "on": a one-table answer to a question that asks a share or a rate (비율, 비중, 구성비, 퍼센트, %, not
+      inside a name the table gives, not said away as in "비율 말고"; confidence._rate_words) whose main facts give none
+      (no rate unit such as % or "... 당", no fact code computed by dividing by another fact or derived from a rate, no
+      ratio / index / average measure, no fact whose own name is a rate such as one ending in 율 / 률) is refused
+      (out_of_scope, analyze/rate_gate.py) once plan_check has settled the answer, its replan included
+      (graph/rate_gate.py; with plan_check "off" too). It passes when in doubt: a fact of an unknown unit, a count asked
+      as well ("수와 비중"), two counts or more of one measure split by one category the question named ("남녀 비율").
+      meta and the step span "rate_gate" keep "refused" / "passed". Not read: the parts of per_table / chain (they read a
+      numerator on purpose; _part_policy turns it off), the multi-table graph and the per_table whole answer. "off": as
+      before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -260,6 +272,7 @@ class PlanPolicy(BaseModel):
     subtotal_fix: Literal["off", "on"] = "off"  # T3-120 R8
     check_claims: Literal["off", "on"] = "off"  # T3-128
     ratio_dir: Literal["off", "level"] = "off"  # T3-129
+    rate_gate: Literal["off", "on"] = "off"  # T3-130
 
     def record(self) -> dict:
         """What a run manifest keeps (no key)."""
@@ -279,7 +292,7 @@ class PlanPolicy(BaseModel):
                 "answer_pick": self.answer_pick, "check_log": self.check_log, "year_wide": self.year_wide,
                 "proj_note": self.proj_note, "check_fail": self.check_fail, "check_asked": self.check_asked,
                 "subtotal_fix": self.subtotal_fix, "check_claims": self.check_claims,
-                "ratio_dir": self.ratio_dir}
+                "ratio_dir": self.ratio_dir, "rate_gate": self.rate_gate}
 
 
 @dataclass(frozen=True)
